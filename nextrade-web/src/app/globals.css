@@ -227,7 +227,7 @@
 .nt-guardrail-item span{color:#5d6c62}
 
 /* ===== TradeGuru AI Pro Terminal, Market Depth, Split Charts, Academy & Notification Drawer ===== */
-.nt-fullscreen{position:fixed;inset:0;z-index:40;background:#f8faf8;padding:16px;overflow:auto}
+.nt-fullscreen{position:fixed;inset:0;width:100vw;height:100vh;z-index:200;background:#f8fafc;padding:16px;overflow:auto}
 .nt-split-charts{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .nt-depth-card{padding:12px 14px;background:#fafcfa;border:1px solid #e6ede7;border-radius:6px}
 .nt-depth-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -934,7 +934,7 @@ html, body {
 @keyframes tg-view-enter {
   0%   { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.992); }
   65%  { opacity: 1; transform: translate3d(0, -1px, 0) scale(1.001); }
-  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  100% { opacity: 1; transform: none; }
 }
 
 @keyframes tg-hero-stage {
@@ -988,7 +988,7 @@ html, body {
 
 /* Page / View Transition */
 .tg-view-transition {
-  animation: tg-view-enter var(--dur-comp) var(--ease-out) both;
+  animation: tg-view-enter var(--dur-comp) var(--ease-out) backwards;
 }
 
 /* 3. Staging the Focus (Staggered Hero & Card Entrances) */
@@ -1272,5 +1272,38 @@ textarea:focus-visible {
     overflow-x: auto;
     flex-wrap: nowrap;
     -webkit-overflow-scrolling: touch;
+  }
+}
+
+
+/* Compact topbar & zero horizontal overflow down to 320px */
+@media (max-width: 480px) {
+  .dashboard-topbar {
+    padding-inline: 8px;
+    gap: 6px;
+  }
+  .mobile-brand {
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .topbar-actions {
+    gap: 4px;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+  .tg-mode-btn {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+  .tg-practice-pill {
+    padding: 4px 7px;
+    font-size: 10px;
+    white-space: nowrap;
+  }
+  .dashboard-main {
+    padding: 12px 10px 76px;
+  }
+  .surface-card {
+    padding: 12px;
   }
 }

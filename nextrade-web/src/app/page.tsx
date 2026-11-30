@@ -923,7 +923,7 @@ export default function Home() {
             </div>
             <button
               type="button"
-              className={`nt-pill${account.ignoreMarketHours ? " active" : ""}`}
+              className={`nt-pill tg-practice-pill${account.ignoreMarketHours ? " active" : ""}`}
               title="Toggle 24x7 Practice Mode (ignores NSE/BSE 9:15 AM–3:30 PM IST market hours & holidays for anytime demos)"
               onClick={() => {
                 setAccount((prev) => ({ ...prev, ignoreMarketHours: !prev.ignoreMarketHours }));

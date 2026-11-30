@@ -359,7 +359,7 @@ function EquityCurveChart({ points, startingCapital }: { points: EquityPoint[]; 
         />
         {points.map((p, i) => (
           <circle key={p.tradeIndex} cx={toX(i)} cy={toY(p.equity)} r="3" fill={isUp ? "#17613f" : "#b84739"}>
-            <title>{`${p.label}: ₹${p.equity.toLocaleString("en-IN")} (DD ${p.drawdownPercent}%)`}</title>
+            <title>{`${p.label}: ${formatINR(p.equity)} (DD ${p.drawdownPercent}%)`}</title>
           </circle>
         ))}
       </svg>

@@ -191,7 +191,7 @@ export function AlertsWatchlistView({
                     <p>
                       {alert.note || "Price level watch"} ·{" "}
                       {alert.active
-                        ? `Live LTP ₹${quotes[alert.instrumentId]?.last ?? "—"}`
+                        ? `Live LTP ${quotes[alert.instrumentId]?.last !== undefined ? formatINR(quotes[alert.instrumentId].last) : "—"}`
                         : `Triggered at ${alert.triggeredAt ? new Date(alert.triggeredAt).toLocaleTimeString() : ""}`}
                     </p>
                   </div>

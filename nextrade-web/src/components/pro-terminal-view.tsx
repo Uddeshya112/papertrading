@@ -220,18 +220,28 @@ export function ProTerminalView({
         ? quote?.ask ?? instrument.basePrice
         : quote?.bid ?? instrument.basePrice;
 
-  const ownedOppositePos = useMemo(
-    () =>
-      account.positions.find(
-        (p) => p.instrumentId === instrument.id && p.side === (side === "BUY" ? "SELL" : "BUY") && p.product === effectiveProduct
-      ) ??
-      (side === "SELL" ? account.positions.find((p) => p.instrumentId === instrument.id && p.side === "BUY") : undefined),
-    [account.positions, instrument.id, side, effectiveProduct]
-  );
-  const isClosingOwned = Boolean(ownedOppositePos && quantity <= ownedOppositePos.quantity);
-  const requiredMargin = isClosingOwned
-    ? 0
-    : computeRequiredMargin(instrument, effectiveProduct, side, activePrice, quantity);
+  const totalOwnedOppositeQty = useMemo(() => {
+    const oppSide = side === "BUY" ? "SELL" : "BUY";
+    const exact = account.positions.filter(
+      (p) => p.instrumentId === instrument.id && p.side === oppSide && p.product === effectiveProduct
+    );
+    const allMatching =
+      side === "SELL"
+        ? [
+            ...exact,
+            ...account.positions.filter(
+              (p) => p.instrumentId === instrument.id && p.side === "BUY" && p.product !== effectiveProduct
+            ),
+          ]
+        : exact;
+    return allMatching.reduce((sum, p) => sum + p.quantity, 0);
+  }, [account.positions, instrument.id, side, effectiveProduct]);
+  const isClosingOwned = totalOwnedOppositeQty > 0 && quantity <= totalOwnedOppositeQty;
+  const excessOpenQty = Math.max(0, quantity - totalOwnedOppositeQty);
+  const requiredMargin =
+    excessOpenQty === 0
+      ? 0
+      : computeRequiredMargin(instrument, effectiveProduct, side, activePrice, excessOpenQty);
 
 
   const estCharges = calculateIndianCharges({
@@ -433,7 +443,7 @@ export function ProTerminalView({
                     className={`nt-watch-row${item.id === instrument.id ? " selected" : ""}`}
                     onClick={() => {
                       onSelectInstrument(item.id);
-                      setLots(1);
+                      setLots(1); setQtyInput("1");
                       setHLines([]);
                       setTrendLines([]);
                     }}
@@ -700,19 +710,19 @@ export function ProTerminalView({
             <label>
               <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
                 <span>{instrument.lotSize > 1 ? `Lots (×${instrument.lotSize} = ${quantity} qty)` : "Quantity (Shares)"}</span>
-                {ownedOppositePos && side === "SELL" && (
+                {totalOwnedOppositeQty > 0 && side === "SELL" && (
                   <button
                     type="button"
                     className="nt-pill"
                     style={{ padding: "2px 8px", fontSize: 10 }}
                     onClick={() => {
-                      const sellLots = Math.max(1, Math.floor(ownedOppositePos.quantity / instrument.lotSize));
+                      const sellLots = Math.max(1, Math.floor(totalOwnedOppositeQty / instrument.lotSize));
                       setLots(sellLots);
                       setQtyInput(String(sellLots));
                       setQtyHint("");
                     }}
                   >
-                    Sell All ({ownedOppositePos.quantity})
+                    Sell All ({totalOwnedOppositeQty})
                   </button>
                 )}
               </span>
@@ -738,7 +748,7 @@ export function ProTerminalView({
                 onBlur={() => {
                   const n = Number(qtyInput);
                   if (!Number.isFinite(n) || n < 1) {
-                    setLots(1);
+                    setLots(1); setQtyInput("1");
                     setQtyInput("1");
                     setQtyHint("");
                   } else {

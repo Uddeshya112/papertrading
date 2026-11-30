@@ -342,7 +342,7 @@ function PositionsTable({
                 <td>{pos.quantity}</td>
                 <td>{formatINR(pos.entryPrice)}</td>
                 <td>{formatINR(ltp)}</td>
-                <td>{pos.stopLossPrice ? `SL ₹${pos.stopLossPrice}` : "—"} / {pos.targetPrice ? `T ₹${pos.targetPrice}` : "—"}</td>
+                <td>{pos.stopLossPrice ? `SL ${formatINR(pos.stopLossPrice)}` : "—"} / {pos.targetPrice ? `T ${formatINR(pos.targetPrice)}` : "—"}</td>
                 <td className={pnl >= 0 ? "nt-pos" : "nt-neg"}><strong>{formatINR(pnl, { signed: true })}</strong></td>
                 <td><button type="button" className="nt-pill danger" onClick={() => onClosePosition(pos.id, ltp)}>Exit</button></td>
               </tr>
