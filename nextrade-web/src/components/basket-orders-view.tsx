@@ -184,7 +184,13 @@ export function BasketOrdersView({
                 className="nt-pill active"
                 onClick={() => {
                   setBasketName(preset.name);
-                  onUpdateStagedLegs(preset.legs);
+                  onUpdateStagedLegs(
+                    preset.legs.map((leg) => {
+                      const live = quotes[leg.instrumentId]?.last;
+                      const useLive = typeof live === "number" && live > 0 && !leg.customLabel;
+                      return useLive ? { ...leg, price: live } : { ...leg };
+                    })
+                  );
                 }}
               >
                 Load into Basket ({plural(preset.legs.length, "leg")})
