@@ -14,7 +14,7 @@ import dynamic from "next/dynamic";
 import { WorkspaceErrorBoundary } from "@/components/workspace-error-boundary";
 import { ScrollReveal, TiltCard, ViewTransition } from "@/components/motion-primitives";
 import type { User } from "@supabase/supabase-js";
-import { authRedirect, clearSupabaseConfig, getSavedSupabaseConfig, getSupabase, isSupabaseConfigured, saveSupabaseConfig } from "@/lib/supabase";
+import { authRedirect, getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { flushPendingSyncIfDue, pullAccountFromCloud, pushAccountToCloud, type CloudSyncStatus } from "@/lib/cloud-sync";
 import { TradingViewWidget } from "@/components/tradingview-widget";
 import { NavIcon } from "@/components/nav-icons";
@@ -57,6 +57,7 @@ import {
 } from "@/lib/paper-engine";
 import {
   createInitialQuotes,
+  isIndianMarketOpen,
   loadSessionQuotes,
   saveSessionQuotes,
   PAPER_INSTRUMENTS,
@@ -64,8 +65,6 @@ import {
   type LiveQuote,
   type MarketRegime,
 } from "@/lib/paper-instruments";
-import { computeAnalytics } from "@/lib/analytics";
-import { diagnoseTradingReport } from "@/lib/teacher-coach";
 import type { BrokeragePlan } from "@/lib/indian-charges";
 
 const ViewSkeleton = () => (
@@ -199,10 +198,6 @@ export default function Home() {
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>("LOCAL_ONLY");
   const [liveFeedSource, setLiveFeedSource] = useState("Simulated Ticks");
   const [quotesHydrated, setQuotesHydrated] = useState(false);
-  const [supaUrlInput, setSupaUrlInput] = useState("");
-  const [supaKeyInput, setSupaKeyInput] = useState("");
-  const [supaConnected, setSupaConnected] = useState(false);
-  const [hasSavedSupaKeys, setHasSavedSupaKeys] = useState(false);
   const [password, setPassword] = useState("");
   const [registering, setRegistering] = useState(false);
   const [verificationRequired, setVerificationRequired] = useState(false);
@@ -219,9 +214,10 @@ export default function Home() {
     createDefaultPaperState(DEFAULT_VIRTUAL_CAPITAL)
   );
   const [hydrated, setHydrated] = useState(false);
-  const [quotes, setQuotes] = useState<Record<string, LiveQuote>>(() => loadSessionQuotes());
+  const [quotes, setQuotes] = useState<Record<string, LiveQuote>>(() => createInitialQuotes());
   const [selectedInstrumentId, setSelectedInstrumentId] = useState<string>(PAPER_INSTRUMENTS[0].id);
-  const [regime, setRegime] = useState<MarketRegime>("BULL");
+  const [regime, setRegime] = useState<MarketRegime>("SIDEWAYS");
+  const [marketOpen, setMarketOpen] = useState<boolean | null>(null);
   const [simRunning, setSimRunning] = useState(true);
   const [teacherMode, setTeacherMode] = useState(true);
   const [stagedBasketLegs, setStagedBasketLegs] = useState<BasketLegDraft[]>([]);
@@ -245,12 +241,6 @@ export default function Home() {
   }
 
   useEffect(() => {
-    try {
-      const savedMode = window.localStorage.getItem("tradeguru_ui_mode_v1");
-      if (savedMode === "PRO" || savedMode === "SIMPLE") setUiMode(savedMode);
-    } catch {
-      /* ignore */
-    }
     const readViewFromUrl = () => {
       const params = new URLSearchParams(window.location.search);
       const slug = params.get("view");
@@ -264,9 +254,22 @@ export default function Home() {
         setActiveView("Overview");
       }
     };
-    readViewFromUrl();
+    const rafId = window.requestAnimationFrame(() => {
+      try {
+        const savedMode = window.localStorage.getItem("tradeguru_ui_mode_v1");
+        if (savedMode === "PRO" || savedMode === "SIMPLE") setUiMode(savedMode);
+      } catch {
+        /* ignore */
+      }
+      setQuotes(loadSessionQuotes());
+      setMarketOpen(isIndianMarketOpen("NSE_EQUITY"));
+      readViewFromUrl();
+    });
     window.addEventListener("popstate", readViewFromUrl);
-    return () => window.removeEventListener("popstate", readViewFromUrl);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("popstate", readViewFromUrl);
+    };
   }, []);
 
   function changeUiMode(next: UiMode) {
@@ -283,11 +286,11 @@ export default function Home() {
 
   // Fetch authoritative user role from Supabase profiles to gate Admin UI
   useEffect(() => {
-    if (!signedIn || !authUserId || !isSupabaseConfigured()) {
-      setUserRole("student");
-      return;
-    }
     let cancelled = false;
+    if (!signedIn || !authUserId || !isSupabaseConfigured()) {
+      const t = window.setTimeout(() => { if (!cancelled) setUserRole("student"); }, 0);
+      return () => { cancelled = true; window.clearTimeout(t); };
+    }
     void getSupabase()
       .from("profiles")
       .select("role")
@@ -319,40 +322,36 @@ export default function Home() {
   }, [notice]);
 
   useEffect(() => {
-    const saved = getSavedSupabaseConfig();
-    if (saved) {
-      setSupaUrlInput(saved.url);
-      setSupaKeyInput(saved.publishableKey);
-      setHasSavedSupaKeys(true);
-    } else {
-      setHasSavedSupaKeys(false);
-    }
-    setSupaConnected(isSupabaseConfigured());
-  }, []);
-
-  useEffect(() => {
-    const loaded = loadPaperState(signedIn ? accountEmail : undefined);
-    setAccount(loaded);
-    setHydrated(true);
+    let cancelled = false;
+    const t = window.setTimeout(() => {
+      if (cancelled) return;
+      const loaded = loadPaperState(signedIn ? accountEmail : undefined);
+      setAccount(loaded);
+      setHydrated(true);
+    }, 0);
+    return () => { cancelled = true; window.clearTimeout(t); };
   }, [signedIn, accountEmail]);
 
   useEffect(() => {
-    if (!signedIn || !authUserId) {
-      setCloudStatus("LOCAL_ONLY");
-      return;
-    }
     let cancelled = false;
-    setCloudStatus("SYNCING");
-    void pullAccountFromCloud(authUserId).then((cloudState) => {
+    if (!signedIn || !authUserId) {
+      const t = window.setTimeout(() => { if (!cancelled) setCloudStatus("LOCAL_ONLY"); }, 0);
+      return () => { cancelled = true; window.clearTimeout(t); };
+    }
+    const t = window.setTimeout(() => {
       if (cancelled) return;
-      if (cloudState) {
-        setAccount(cloudState);
-        setCloudStatus("SYNCED");
-      } else {
-        setCloudStatus("OFFLINE_FALLBACK");
-      }
-    });
-    return () => { cancelled = true; };
+      setCloudStatus("SYNCING");
+      void pullAccountFromCloud(authUserId).then((cloudState) => {
+        if (cancelled) return;
+        if (cloudState) {
+          setAccount(cloudState);
+          setCloudStatus("SYNCED");
+        } else {
+          setCloudStatus("OFFLINE_FALLBACK");
+        }
+      });
+    }, 0);
+    return () => { cancelled = true; window.clearTimeout(t); };
   }, [signedIn, authUserId]);
 
   useEffect(() => {
@@ -400,6 +399,7 @@ export default function Home() {
             merged[id] = {
               ...merged[id],
               last: q.last,
+              anchorPrice: q.last,
               prevClose: q.prevClose,
               change: q.change,
               changePercent: q.changePercent,
@@ -445,10 +445,12 @@ export default function Home() {
   useEffect(() => {
     if (!simRunning) return;
     const timer = window.setInterval(() => {
+      const now = new Date();
+      setMarketOpen(isIndianMarketOpen("NSE_EQUITY", now));
       setQuotes((prevQuotes) => {
-        const nextQuotes = stepMarketQuotes(prevQuotes, regime);
+        const nextQuotes = stepMarketQuotes(prevQuotes, regime, now);
         setAccount((prevAcc) => {
-          const { state: updated, notifications } = processMarketTickOnAccount(prevAcc, nextQuotes);
+          const { state: updated, notifications } = processMarketTickOnAccount(prevAcc, nextQuotes, now);
           if (notifications.length > 0) setNotice(notifications[0]);
           return updated;
         });
@@ -544,8 +546,6 @@ export default function Home() {
     [account.positions, quotes, isoUnrealized]
   );
   const netEquity = account.availableCash + usedMargin + unrealizedPnl;
-  const analytics = useMemo(() => computeAnalytics(account), [account]);
-  const teacherReport = useMemo(() => diagnoseTradingReport(account), [account]);
   const unreadNotifs = account.notifications.filter((n) => !n.read).length;
   const studentName = profile.fullName.trim() || (accountEmail ? accountEmail.split("@")[0] : "Student Trader");
 
@@ -835,7 +835,7 @@ export default function Home() {
     }
   }
 
-  const today = new Intl.DateTimeFormat("en-IN", { weekday: "long", month: "long", day: "numeric" }).format(new Date());
+  const today = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", month: "long", day: "numeric" }).format(new Date());
 
   return (
     <main className="dashboard-shell">
@@ -903,7 +903,7 @@ export default function Home() {
       <section className="dashboard-content">
         <header className="dashboard-topbar">
           <div className="mobile-brand">TradeGuru<span>AI</span></div>
-          <div className="topbar-date">{today}</div>
+          <div className="topbar-date" suppressHydrationWarning>{today}</div>
           <div className="topbar-actions">
             <div className="tg-mode-switch" role="group" aria-label="Interface Mode">
               <button
@@ -921,8 +921,8 @@ export default function Home() {
                 Pro
               </button>
             </div>
-            <span className="source-tag" title="Data source & cloud sync status">
-              {liveFeedSource} · {cloudStatus === "SYNCED" ? "Cloud Synced ✓" : cloudStatus === "SYNCING" ? "Syncing…" : "Local Mode"}
+            <span className="source-tag" title="Market status, data source & cloud sync">
+              {marketOpen === false ? "Market Closed (IST)" : marketOpen === true ? "Market Open (IST)" : "IST"} · {liveFeedSource} · {cloudStatus === "SYNCED" ? "Cloud Synced ✓" : cloudStatus === "SYNCING" ? "Syncing…" : "Local Mode"}
             </span>
             <button type="button" className="nt-pill" aria-label="Notifications" onClick={() => setNotifOpen((v) => !v)} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
               <NavIcon name="Bell" size={16} /> {unreadNotifs > 0 ? unreadNotifs : ""}

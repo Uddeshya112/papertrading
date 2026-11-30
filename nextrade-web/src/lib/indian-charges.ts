@@ -5,6 +5,8 @@
  * Domain Rules Implemented:
  * - Supports both ₹0 Zero Brokerage and ₹20/order Discount Broker plans across NSE/BSE Equity (MIS/CNC),
  *   NSE F&O (Futures/Options), MCX Commodities (CTT), and NSE Currency segments.
+ * - Delivery (CNC) equity & ETF trades incur ₹0 brokerage on both NSE and BSE under Discount Broker plans.
+ * - STT rates reflect the April 1, 2026 schedule (0.05% on Futures sell, 0.15% on Options sell).
  * - Computes STT/CTT, Exchange transaction charges, SEBI turnover fees, Maharashtra-standard Stamp Duty
  *   (buy side), and 18% GST on (Brokerage + Exchange + SEBI).
  * - `calculatePositionSize`: Enforces risk-per-trade capital sizing (e.g., 1% rule) net of charges.
@@ -29,7 +31,7 @@ export type IndianChargesBreakdown = {
 };
 
 /**
- * Estimates realistic Indian market transaction costs per Flattrade Learn guide:
+ * Estimates realistic Indian market transaction costs:
  * Brokerage + STT/CTT + Exchange Charges + GST (18%) + SEBI Fee + Stamp Duty.
  */
 export function calculateIndianCharges(params: {
@@ -43,17 +45,22 @@ export function calculateIndianCharges(params: {
   const { segment, product, side, price, quantity, brokeragePlan } = params;
   const turnover = Math.max(0, price * quantity);
 
-  // Brokerage: ₹0 (Zero Brokerage like Flattrade) or min(₹20, 0.03% of turnover)
+  // Brokerage: ₹0 (Zero Brokerage) or ₹0 on NSE/BSE Equity & ETF Delivery, ₹20 flat on Options, min(₹20, 0.03%) otherwise
   let brokerage = 0;
   if (brokeragePlan === "FLAT_20" && turnover > 0) {
-    if (segment === "NSE_OPTIONS" || (segment === "NSE_EQUITY" && product === "DELIVERY")) {
-      brokerage = segment === "NSE_OPTIONS" ? 20 : 0;
+    if (segment === "NSE_OPTIONS") {
+      brokerage = 20;
+    } else if (
+      (segment === "NSE_EQUITY" || segment === "BSE_EQUITY" || segment === "ETF_GSEC") &&
+      product === "DELIVERY"
+    ) {
+      brokerage = 0;
     } else {
       brokerage = Math.min(20, turnover * 0.0003);
     }
   }
 
-  // STT / CTT rates (indicative Indian market schedule)
+  // STT / CTT rates (Indian market schedule effective April 1, 2026)
   let sttOrCtt = 0;
   const sttLabel: "STT" | "CTT" = segment === "MCX_COMMODITY" ? "CTT" : "STT";
 
@@ -64,9 +71,9 @@ export function calculateIndianCharges(params: {
       sttOrCtt = side === "SELL" ? turnover * 0.00025 : 0; // 0.025% on sell side intraday
     }
   } else if (segment === "NSE_FUTURES") {
-    sttOrCtt = side === "SELL" ? turnover * 0.0002 : 0;
+    sttOrCtt = side === "SELL" ? turnover * 0.0005 : 0; // 0.05% on sell side (since April 1, 2026)
   } else if (segment === "NSE_OPTIONS") {
-    sttOrCtt = side === "SELL" ? turnover * 0.001 : 0;
+    sttOrCtt = side === "SELL" ? turnover * 0.0015 : 0; // 0.15% on sell side premium (since April 1, 2026)
   } else if (segment === "MCX_COMMODITY") {
     sttOrCtt = side === "SELL" ? turnover * 0.0001 : 0; // CTT on non-agri futures sell
   } else if (segment === "NSE_CURRENCY") {

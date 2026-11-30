@@ -5,8 +5,10 @@
  * Supported Order Lifecycle:
  * - Order types: MARKET, LIMIT, AUTO-LIMIT (offset % + wait window), SL, SL-M, BRACKET (OCO SL+Target), COVER.
  * - Product modes: Intraday (MIS), Delivery (CNC), Derivatives Margin (NRML) with DAY & GTC validity.
- * - Risk & Integrity: Enforces buying power, short-selling rules, partial fills, immutable audit/journal history,
- *   and safe automatic/manual ₹10,00,000 refills that resolve open exposure without ever deleting past records.
+ * - Risk & Integrity: Enforces IST market hours, SL/Target side invariants, buying power, short-selling rules,
+ *   full position netting & excess reversal on both immediate and pending fills, realistic gap-through SL fills,
+ *   MIS intraday auto-square-off (3:20 PM IST), DAY order expiry, ledger-verified cash reconciliation,
+ *   and immutable audit/journal history.
  */
 
 import {
@@ -17,6 +19,12 @@ import {
 } from "./indian-charges";
 import {
   getInstrumentById,
+  getMarketCloseIso,
+  getMarketHoursLabel,
+  isDayOrderExpired,
+  isIndianMarketOpen,
+  isIntradaySquareOffDue,
+  normalizeInstrumentId,
   roundToTick,
   type LiveQuote,
   type MarketRegime,
@@ -28,7 +36,7 @@ export const DEFAULT_VIRTUAL_CAPITAL = 1000000; // ₹10,00,000 default
 export type OrderSide = "BUY" | "SELL";
 export type OrderType = "MARKET" | "LIMIT" | "AUTO-LIMIT" | "SL" | "SL-M" | "BRACKET" | "COVER";
 export type TimeInForce = "DAY" | "GTC";
-export type OrderStatus = "PENDING" | "PARTIALLY_FILLED" | "FILLED" | "CANCELLED" | "REJECTED";
+export type OrderStatus = "PENDING" | "PARTIALLY_FILLED" | "FILLED" | "CANCELLED" | "REJECTED" | "EXPIRED";
 
 export type StrategyTag =
   | "Positional / Delivery"
@@ -97,6 +105,7 @@ export type PaperOrder = {
   slippageAmount: number;
   charges: number;
   status: OrderStatus;
+  rejectionReason?: string;
   strategy: StrategyTag;
   emotion: EmotionTag;
   confidenceLevel: number; // 1..5
@@ -146,7 +155,7 @@ export type JournalTrade = {
   grossPnl: number;
   charges: number;
   netPnl: number;
-  exitReason: "MANUAL" | "TARGET_HIT" | "STOP_LOSS_HIT" | "AUTO_REFILL_LIQUIDATION";
+  exitReason: "MANUAL" | "TARGET_HIT" | "STOP_LOSS_HIT" | "AUTO_SQUARE_OFF" | "AUTO_REFILL_LIQUIDATION";
   followedStopLoss: boolean;
   strategy: StrategyTag;
   emotion: EmotionTag;
@@ -292,14 +301,20 @@ export const DEFAULT_WATCHLIST = [
   "CDS:USDINR-FUT",
 ];
 
+const VALID_CHALLENGE_CAPITALS = new Set(ACCOUNT_CHALLENGES.map((c) => c.capital));
+
 export function createDefaultPaperState(
   startingCapital = DEFAULT_VIRTUAL_CAPITAL,
   challengeId = "standard_10l"
 ): PaperAccountState {
+  const safeCapital = VALID_CHALLENGE_CAPITALS.has(startingCapital)
+    ? startingCapital
+    : DEFAULT_VIRTUAL_CAPITAL;
+  const initTs = "2026-01-01T09:15:00.000Z";
   return {
-    startingCapital,
+    startingCapital: safeCapital,
     challengeId,
-    availableCash: startingCapital,
+    availableCash: safeCapital,
     brokeragePlan: "ZERO_BROKERAGE",
     simulateSlippage: true,
     slippageBps: 5,
@@ -315,7 +330,7 @@ export function createDefaultPaperState(
     watchlist: [...DEFAULT_WATCHLIST],
     riskLimits: {
       maxRiskPerTradePct: 2,
-      maxDailyLossAmount: Math.round(startingCapital * 0.03),
+      maxDailyLossAmount: Math.round(safeCapital * 0.03),
       maxDrawdownPct: 10,
       maxConsecutiveLosses: 3,
       maxOpenPositions: 6,
@@ -327,9 +342,9 @@ export function createDefaultPaperState(
         dedupeKey: "welcome",
         category: "ACADEMY",
         title: "Welcome to TradeGuru AI (100% Free)",
-        message: `Your ₹${startingCapital.toLocaleString("en-IN")} virtual trading account is ready. All market execution is simulated for education.`,
+        message: `Your ₹${safeCapital.toLocaleString("en-IN")} virtual trading account is ready. All market execution is simulated for education.`,
         read: false,
-        createdAt: new Date().toISOString(),
+        createdAt: initTs,
       },
     ],
     notificationPrefs: {
@@ -353,10 +368,10 @@ export function createDefaultPaperState(
       auditLog: [
         {
           id: "AUD-INIT",
-          timestamp: new Date().toISOString(),
+          timestamp: initTs,
           actor: "System",
           action: "ACCOUNT_INITIALIZED",
-          details: `Created default ₹${startingCapital.toLocaleString("en-IN")} virtual account with immutable history preservation.`,
+          details: `Created default ₹${safeCapital.toLocaleString("en-IN")} virtual account with immutable history preservation.`,
         },
       ],
     },
@@ -367,6 +382,78 @@ export function createDefaultPaperState(
       kycComplete: false,
       derivativesIncomeProof: false,
     },
+  };
+}
+
+/**
+ * Deterministically recomputes verified available cash from the immutable ledger
+ * (starting/challenge capital + refill events + realized journal net P&L - open position margin & entry charges).
+ * Prevents client-side localStorage / browser edits from inflating virtual cash.
+ */
+export function recomputeVerifiedCash(state: PaperAccountState): number {
+  const challenge = ACCOUNT_CHALLENGES.find((c) => c.id === state.challengeId);
+  const baseCapital = challenge ? challenge.capital : DEFAULT_VIRTUAL_CAPITAL;
+
+  // Find latest refill event (refillHistory is newest-first)
+  const latestRefill = state.refillHistory.length > 0 ? state.refillHistory[0] : null;
+  let cashBase = baseCapital;
+  let cutoffMs = -Infinity;
+
+  if (latestRefill && Number.isFinite(latestRefill.balanceAfter)) {
+    // Cap any single refill amount to legitimate challenge/default refill bounds
+    const maxAllowedAfter =
+      latestRefill.mode === "CHALLENGE_SWITCH"
+        ? baseCapital
+        : Math.max(0, latestRefill.balanceBefore) + DEFAULT_VIRTUAL_CAPITAL;
+    cashBase = Math.min(latestRefill.balanceAfter, maxAllowedAfter);
+    const parsed = Date.parse(latestRefill.date);
+    if (Number.isFinite(parsed)) cutoffMs = parsed;
+  }
+
+  // Sum realized net P&L from journal trades closed AFTER the latest refill
+  const realizedNetPnl = state.journal.reduce((sum, trade) => {
+    if (trade.id.startsWith("TRD-ROHIT-")) return sum; // Demo educational trade does not alter cash
+    const closedMs = Date.parse(trade.closedAt);
+    if (cutoffMs !== -Infinity && Number.isFinite(closedMs) && closedMs <= cutoffMs) {
+      return sum;
+    }
+    return sum + (Number.isFinite(trade.netPnl) ? trade.netPnl : 0);
+  }, 0);
+
+  // Subtract margin + entry charges locked in currently open positions
+  const lockedInPositions = state.positions.reduce((sum, pos) => {
+    const m = Number.isFinite(pos.marginBlocked) ? Math.max(0, pos.marginBlocked) : 0;
+    const c = Number.isFinite(pos.entryCharges) ? Math.max(0, pos.entryCharges) : 0;
+    return sum + m + c;
+  }, 0);
+
+  return round2(Math.max(0, cashBase + realizedNetPnl - lockedInPositions));
+}
+
+/**
+ * Reconciles account cash against the immutable ledger and migrates legacy instrument IDs (e.g. TATAMOTORS -> TMPV).
+ */
+export function reconcileAccountState(state: PaperAccountState): PaperAccountState {
+  const challenge = ACCOUNT_CHALLENGES.find((c) => c.id === state.challengeId);
+  const safeStartingCapital = challenge ? challenge.capital : DEFAULT_VIRTUAL_CAPITAL;
+  const verifiedCash = recomputeVerifiedCash({ ...state, startingCapital: safeStartingCapital });
+
+  const normalizedWatchlist = Array.from(
+    new Set(state.watchlist.map((id) => normalizeInstrumentId(id)))
+  );
+  const normalizedPositions = state.positions.map((pos) => {
+    const nid = normalizeInstrumentId(pos.instrumentId);
+    if (nid === pos.instrumentId) return pos;
+    const inst = getInstrumentById(nid);
+    return { ...pos, instrumentId: nid, symbol: inst.symbol };
+  });
+
+  return {
+    ...state,
+    startingCapital: safeStartingCapital,
+    availableCash: verifiedCash,
+    watchlist: normalizedWatchlist,
+    positions: normalizedPositions,
   };
 }
 
@@ -381,7 +468,7 @@ export function loadPaperState(userEmail?: string): PaperAccountState {
     if (!raw) return createDefaultPaperState();
     const parsed = JSON.parse(raw) as Partial<PaperAccountState>;
     const defaults = createDefaultPaperState(parsed.startingCapital ?? DEFAULT_VIRTUAL_CAPITAL, parsed.challengeId);
-    return {
+    const merged: PaperAccountState = {
       ...defaults,
       ...parsed,
       riskLimits: { ...defaults.riskLimits, ...(parsed.riskLimits ?? {}) },
@@ -389,6 +476,7 @@ export function loadPaperState(userEmail?: string): PaperAccountState {
       adminConfig: { ...defaults.adminConfig, ...(parsed.adminConfig ?? {}) },
       prerequisites: { ...defaults.prerequisites, ...(parsed.prerequisites ?? {}) },
     };
+    return reconcileAccountState(merged);
   } catch {
     return createDefaultPaperState();
   }
@@ -531,6 +619,62 @@ export function computePositionPnl(position: PaperPosition, currentPrice: number
   return round2(diff * position.quantity);
 }
 
+/**
+ * Finds all matching opposite-side positions for netting (exact product first, then any BUY position for SELL).
+ */
+function findMatchingOppositePositions(
+  positions: PaperPosition[],
+  instrumentId: string,
+  side: OrderSide,
+  product: ProductType
+): PaperPosition[] {
+  const oppositeSide: OrderSide = side === "BUY" ? "SELL" : "BUY";
+  const exact = positions.filter(
+    (p) => p.instrumentId === instrumentId && p.side === oppositeSide && p.product === product
+  );
+  if (side === "SELL") {
+    const others = positions.filter(
+      (p) => p.instrumentId === instrumentId && p.side === "BUY" && p.product !== product
+    );
+    return [...exact, ...others];
+  }
+  return exact;
+}
+
+/**
+ * Validates that Stop-Loss and Target prices are on the correct side of the reference price.
+ */
+export function validateStopLossAndTarget(
+  side: OrderSide,
+  refPrice: number,
+  stopLossPrice?: number,
+  targetPrice?: number
+): string | null {
+  if (stopLossPrice !== undefined) {
+    if (!Number.isFinite(stopLossPrice) || stopLossPrice <= 0) {
+      return "Stop-Loss price must be a positive number.";
+    }
+    if (side === "BUY" && stopLossPrice >= refPrice) {
+      return `Invalid Stop-Loss: For a BUY order at ₹${refPrice.toFixed(2)}, Stop-Loss (₹${stopLossPrice.toFixed(2)}) must be strictly below the entry price.`;
+    }
+    if (side === "SELL" && stopLossPrice <= refPrice) {
+      return `Invalid Stop-Loss: For a SELL order at ₹${refPrice.toFixed(2)}, Stop-Loss (₹${stopLossPrice.toFixed(2)}) must be strictly above the entry price.`;
+    }
+  }
+  if (targetPrice !== undefined) {
+    if (!Number.isFinite(targetPrice) || targetPrice <= 0) {
+      return "Target price must be a positive number.";
+    }
+    if (side === "BUY" && targetPrice <= refPrice) {
+      return `Invalid Target: For a BUY order at ₹${refPrice.toFixed(2)}, Target (₹${targetPrice.toFixed(2)}) must be strictly above the entry price.`;
+    }
+    if (side === "SELL" && targetPrice >= refPrice) {
+      return `Invalid Target: For a SELL order at ₹${refPrice.toFixed(2)}, Target (₹${targetPrice.toFixed(2)}) must be strictly below the entry price.`;
+    }
+  }
+  return null;
+}
+
 export type PlaceOrderInput = {
   instrumentId: string;
   side: OrderSide;
@@ -554,9 +698,21 @@ export type PlaceOrderInput = {
 export function placePaperOrder(
   state: PaperAccountState,
   input: PlaceOrderInput,
-  quote: LiveQuote
+  quote: LiveQuote,
+  now: Date = new Date()
 ): { state: PaperAccountState; message: string; ok: boolean } {
   const instrument = getInstrumentById(input.instrumentId);
+
+  // Enforce Indian market trading hours (IST)
+  if (!isIndianMarketOpen(instrument.segment, now)) {
+    const hoursMsg = getMarketHoursLabel(instrument.segment);
+    return {
+      state,
+      ok: false,
+      message: `Market is closed (${hoursMsg}). Orders cannot be placed or filled outside trading hours.`,
+    };
+  }
+
   const lots = Math.max(1, Math.floor(input.lots));
   const quantity = lots * instrument.lotSize;
 
@@ -571,36 +727,6 @@ export function placePaperOrder(
   }
   if ((input.orderType === "SL" || input.orderType === "SL-M") && (!input.triggerPrice || input.triggerPrice <= 0)) {
     return { state, ok: false, message: "Enter a valid Trigger price." };
-  }
-  // Find any existing opposite-side position for the same instrument (preferring exact product match)
-  const oppositeSide: OrderSide = input.side === "BUY" ? "SELL" : "BUY";
-  const closingPosition =
-    state.positions.find(
-      (p) => p.instrumentId === instrument.id && p.side === oppositeSide && p.product === input.product
-    ) ??
-    (input.side === "SELL"
-      ? state.positions.find((p) => p.instrumentId === instrument.id && p.side === "BUY")
-      : undefined);
-
-  if (
-    input.side === "SELL" &&
-    input.product === "DELIVERY" &&
-    (instrument.segment === "NSE_EQUITY" || instrument.segment === "BSE_EQUITY")
-  ) {
-    if (!closingPosition) {
-      return {
-        state,
-        ok: false,
-        message: "Short selling is allowed in Intraday (MIS) or F&O, not Delivery (CNC).",
-      };
-    }
-    if (quantity > closingPosition.quantity) {
-      return {
-        state,
-        ok: false,
-        message: `You only own ${closingPosition.quantity} ${instrument.symbol} (${closingPosition.product}). Reduce sell quantity to ${closingPosition.quantity} or less.`,
-      };
-    }
   }
 
   const computedAutoLimitPrice =
@@ -621,7 +747,55 @@ export function placePaperOrder(
           : quote.bid
         : input.limitPrice ?? input.triggerPrice ?? quote.last;
 
-  const requiredMargin = computeRequiredMargin(instrument, input.product, input.side, refPrice, quantity);
+  // Validate Stop-Loss & Target are on the correct side of the reference price
+  const slTargetErr = validateStopLossAndTarget(
+    input.side,
+    refPrice,
+    input.stopLossPrice,
+    input.targetPrice
+  );
+  if (slTargetErr) {
+    return { state, ok: false, message: slTargetErr };
+  }
+
+  // Find all existing opposite-side positions for the same instrument
+  const matchingOpposite = findMatchingOppositePositions(
+    state.positions,
+    instrument.id,
+    input.side,
+    input.product
+  );
+  const totalOwnedOppositeQty = matchingOpposite.reduce((s, p) => s + p.quantity, 0);
+
+  if (
+    input.side === "SELL" &&
+    input.product === "DELIVERY" &&
+    (instrument.segment === "NSE_EQUITY" ||
+      instrument.segment === "BSE_EQUITY" ||
+      instrument.segment === "ETF_GSEC")
+  ) {
+    if (totalOwnedOppositeQty <= 0) {
+      return {
+        state,
+        ok: false,
+        message: "Short selling is allowed in Intraday (MIS) or F&O, not Delivery (CNC).",
+      };
+    }
+    if (quantity > totalOwnedOppositeQty) {
+      return {
+        state,
+        ok: false,
+        message: `You only own ${totalOwnedOppositeQty} ${instrument.symbol}. Reduce sell quantity to ${totalOwnedOppositeQty} or less.`,
+      };
+    }
+  }
+
+  // Margin is only required for the net NEW exposure beyond closing existing opposite positions
+  const excessOpenQty = Math.max(0, quantity - totalOwnedOppositeQty);
+  const requiredMargin =
+    excessOpenQty > 0
+      ? computeRequiredMargin(instrument, input.product, input.side, refPrice, excessOpenQty)
+      : 0;
   const estCharges = calculateIndianCharges({
     segment: instrument.segment,
     product: input.product,
@@ -631,12 +805,12 @@ export function placePaperOrder(
     brokeragePlan: state.brokeragePlan,
   }).totalCharges;
 
-  const isClosingExisting = Boolean(closingPosition && quantity <= closingPosition.quantity);
-  if (!isClosingExisting && requiredMargin + estCharges > state.availableCash) {
+  const isPureClose = excessOpenQty === 0;
+  if (!isPureClose && requiredMargin + estCharges > state.availableCash) {
     const rejectedState = pushNotification(state, {
       category: "ORDER",
       title: "Order Rejected — Insufficient Virtual Margin",
-      message: `Need ₹${(requiredMargin + estCharges).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} for ${quantity} ${instrument.symbol}, available ₹${state.availableCash.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`,
+      message: `Need ₹${(requiredMargin + estCharges).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} for ${excessOpenQty} ${instrument.symbol}, available ₹${state.availableCash.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`,
     });
     return {
       state: rejectedState,
@@ -645,8 +819,8 @@ export function placePaperOrder(
     };
   }
 
-  const now = new Date().toISOString();
-  const orderId = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`;
+  const nowIso = now.toISOString();
+  const orderId = `ORD-${now.getTime().toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`;
 
   const isMarketableLimit =
     input.orderType === "LIMIT" &&
@@ -661,6 +835,13 @@ export function placePaperOrder(
     isMarketableLimit;
 
   if (!shouldFillNow) {
+    const autoExpiresAt =
+      input.orderType === "AUTO-LIMIT"
+        ? new Date(now.getTime() + Math.max(1, input.autoLimitWaitMinutes ?? 10) * 60000).toISOString()
+        : input.tif === "DAY"
+          ? getMarketCloseIso(instrument.segment, now)
+          : undefined;
+
     const pendingOrder: PaperOrder = {
       id: orderId,
       instrumentId: instrument.id,
@@ -685,11 +866,8 @@ export function placePaperOrder(
       confidenceLevel: input.confidenceLevel ?? 3,
       regime: input.regime,
       rationale: input.rationale.trim() || `${input.strategy} ${input.orderType} order`,
-      expiresAt:
-        input.orderType === "AUTO-LIMIT"
-          ? new Date(Date.now() + Math.max(1, input.autoLimitWaitMinutes ?? 10) * 60000).toISOString()
-          : undefined,
-      createdAt: now,
+      expiresAt: autoExpiresAt,
+      createdAt: nowIso,
     };
 
     const next = pushNotification(
@@ -709,104 +887,183 @@ export function placePaperOrder(
   }
 
   // Realistic Partial Fill simulation for large orders (>= 250 shares or >= 5 lots)
-  const shouldPartialFill = !isClosingExisting && ((instrument.lotSize === 1 && quantity >= 250) || (instrument.lotSize > 1 && lots >= 5));
-  const fillQty = shouldPartialFill ? Math.max(instrument.lotSize, Math.floor((quantity * 0.6) / instrument.lotSize) * instrument.lotSize) : quantity;
+  const shouldPartialFill =
+    !isPureClose &&
+    totalOwnedOppositeQty === 0 &&
+    ((instrument.lotSize === 1 && quantity >= 250) || (instrument.lotSize > 1 && lots >= 5));
+  const fillQty = shouldPartialFill
+    ? Math.max(instrument.lotSize, Math.floor((quantity * 0.6) / instrument.lotSize) * instrument.lotSize)
+    : quantity;
 
-  return executeFill(state, {
-    orderId,
-    instrument,
-    input,
-    totalQuantity: quantity,
-    fillQuantity: fillQty,
-    lots,
-    baseFillPrice: isMarketableLimit && input.limitPrice ? (input.side === "BUY" ? Math.min(input.limitPrice, quote.ask) : Math.max(input.limitPrice, quote.bid)) : refPrice,
-    now,
-  });
-}
+  const baseFillPrice =
+    isMarketableLimit && input.limitPrice
+      ? input.side === "BUY"
+        ? Math.min(input.limitPrice, quote.ask)
+        : Math.max(input.limitPrice, quote.bid)
+      : refPrice;
 
-function executeFill(
-  state: PaperAccountState,
-  params: {
-    orderId: string;
-    instrument: PaperInstrument;
-    input: PlaceOrderInput;
-    totalQuantity: number;
-    fillQuantity: number;
-    lots: number;
-    baseFillPrice: number;
-    now: string;
-  }
-): { state: PaperAccountState; message: string; ok: boolean } {
-  const { orderId, instrument, input, totalQuantity, fillQuantity, lots, baseFillPrice, now } = params;
-  const isPartial = fillQuantity < totalQuantity;
   const slipFactor = state.simulateSlippage ? state.slippageBps / 10000 : 0;
   const slippagePerUnit =
     input.orderType === "LIMIT" ? 0 : baseFillPrice * slipFactor * (input.side === "BUY" ? 1 : -1);
   const fillPrice = roundToTick(baseFillPrice + slippagePerUnit, instrument.tickSize);
+  const slippageAmount = round2(Math.abs(fillPrice - baseFillPrice) * fillQty);
 
-  const charges = calculateIndianCharges({
-    segment: instrument.segment,
-    product: input.product,
-    side: input.side,
-    price: fillPrice,
-    quantity: fillQuantity,
-    brokeragePlan: state.brokeragePlan,
-  }).totalCharges;
-
-  const marginBlocked = computeRequiredMargin(instrument, input.product, input.side, fillPrice, fillQuantity);
-
-  const orderRecord: PaperOrder = {
-    id: orderId,
-    instrumentId: instrument.id,
-    symbol: instrument.symbol,
-    exchange: instrument.exchange,
+  return applyFillToAccount(state, {
+    orderId,
+    instrument,
     side: input.side,
     orderType: input.orderType,
     product: input.product,
     tif: input.tif,
-    quantity: totalQuantity,
-    filledQuantity: fillQuantity,
+    totalQuantity: quantity,
+    fillQuantity: fillQty,
     lots,
     limitPrice: input.limitPrice ?? fillPrice,
     triggerPrice: input.triggerPrice,
     stopLossPrice: input.stopLossPrice,
     targetPrice: input.targetPrice,
-    filledPrice: fillPrice,
-    slippageAmount: round2(Math.abs(fillPrice - baseFillPrice) * fillQuantity),
-    charges,
-    status: isPartial ? "PARTIALLY_FILLED" : "FILLED",
+    fillPrice,
+    slippageAmount,
     strategy: input.strategy,
     emotion: input.emotion,
     confidenceLevel: input.confidenceLevel ?? 3,
     regime: input.regime,
     rationale: input.rationale.trim() || `${input.strategy} entry`,
-    createdAt: now,
-    filledAt: now,
-  };
+    nowIso,
+    existingOrderId: undefined,
+  });
+}
 
-  // Close or reduce existing opposite-side position cleanly (handles SELL of owned shares & BUY-to-cover)
-  const oppositeSide: OrderSide = input.side === "BUY" ? "SELL" : "BUY";
-  const targetPos =
-    state.positions.find(
-      (p) => p.instrumentId === instrument.id && p.side === oppositeSide && p.product === input.product
-    ) ??
-    (input.side === "SELL"
-      ? state.positions.find((p) => p.instrumentId === instrument.id && p.side === "BUY")
-      : undefined);
+type ApplyFillParams = {
+  orderId: string;
+  instrument: PaperInstrument;
+  side: OrderSide;
+  orderType: OrderType;
+  product: ProductType;
+  tif: TimeInForce;
+  totalQuantity: number;
+  fillQuantity: number;
+  lots: number;
+  limitPrice?: number;
+  triggerPrice?: number;
+  stopLossPrice?: number;
+  targetPrice?: number;
+  fillPrice: number;
+  slippageAmount: number;
+  strategy: StrategyTag;
+  emotion: EmotionTag;
+  confidenceLevel: number;
+  regime: MarketRegime;
+  rationale: string;
+  nowIso: string;
+  existingOrderId?: string;
+};
 
-  if (targetPos) {
-    const closeQty = Math.min(fillQuantity, targetPos.quantity);
+/**
+ * Unified fill processor used by BOTH immediate orders and triggered PENDING / PARTIALLY_FILLED orders.
+ * 1. Nets against existing opposite-side positions first (releasing margin & realizing P&L).
+ * 2. If fillQuantity exceeds held opposite quantity, opens a new position for the excess (never silently drops shares).
+ * 3. Rejects cleanly with a clear reason if cash is insufficient for the new exposure or if CNC delivery short-sell is attempted.
+ */
+function applyFillToAccount(
+  state: PaperAccountState,
+  params: ApplyFillParams
+): { state: PaperAccountState; message: string; ok: boolean } {
+  const {
+    orderId,
+    instrument,
+    side,
+    orderType,
+    product,
+    tif,
+    totalQuantity,
+    fillQuantity,
+    lots,
+    limitPrice,
+    triggerPrice,
+    stopLossPrice,
+    targetPrice,
+    fillPrice,
+    slippageAmount,
+    strategy,
+    emotion,
+    confidenceLevel,
+    regime,
+    rationale,
+    nowIso,
+    existingOrderId,
+  } = params;
+
+  const matchingOpposite = findMatchingOppositePositions(state.positions, instrument.id, side, product);
+  const totalOppositeQty = matchingOpposite.reduce((s, p) => s + p.quantity, 0);
+  const closeTotalQty = Math.min(fillQuantity, totalOppositeQty);
+  const openExcessQty = fillQuantity - closeTotalQty;
+
+  // Guard: Delivery (CNC) SELL can never open a short position even if holdings changed while pending
+  if (
+    openExcessQty > 0 &&
+    side === "SELL" &&
+    product === "DELIVERY" &&
+    (instrument.segment === "NSE_EQUITY" ||
+      instrument.segment === "BSE_EQUITY" ||
+      instrument.segment === "ETF_GSEC")
+  ) {
+    const reason = `Insufficient holdings for CNC SELL: trying to sell ${fillQuantity} ${instrument.symbol}, only hold ${totalOppositeQty}.`;
+    const rejectedState = pushNotification(
+      {
+        ...state,
+        orders: existingOrderId
+          ? state.orders.map((o) =>
+              o.id === existingOrderId
+                ? { ...o, status: "REJECTED" as const, rejectionReason: reason }
+                : o
+            )
+          : state.orders,
+      },
+      {
+        category: "ORDER",
+        title: "Pending Order Rejected — Insufficient Holdings",
+        message: reason,
+      }
+    );
+    return { state: rejectedState, ok: false, message: reason };
+  }
+
+  // Step 1: Close opposite-side positions FIFO up to closeTotalQty
+  let remainingToClose = closeTotalQty;
+  let cashAfterClose = state.availableCash;
+  let totalRealizedNetPnl = 0;
+  let totalCloseCharges = 0;
+  const newJournalEntries: JournalTrade[] = [];
+  const positionUpdates = new Map<string, PaperPosition | null>();
+
+  for (const targetPos of matchingOpposite) {
+    if (remainingToClose <= 0) break;
+    const closeQty = Math.min(remainingToClose, targetPos.quantity);
     const ratio = closeQty / targetPos.quantity;
     const releasedMargin = round2(targetPos.marginBlocked * ratio);
     const allocatedEntryCharges = round2(targetPos.entryCharges * ratio);
+    const exitCharges = calculateIndianCharges({
+      segment: instrument.segment,
+      product: targetPos.product,
+      side,
+      price: fillPrice,
+      quantity: closeQty,
+      brokeragePlan: state.brokeragePlan,
+    }).totalCharges;
     const grossPnl = round2(
       (targetPos.side === "BUY" ? fillPrice - targetPos.entryPrice : targetPos.entryPrice - fillPrice) * closeQty
     );
-    const totalRoundTripCharges = round2(allocatedEntryCharges + charges);
+    const totalRoundTripCharges = round2(allocatedEntryCharges + exitCharges);
     const netPnl = round2(grossPnl - totalRoundTripCharges);
-    const remainingQty = targetPos.quantity - closeQty;
+    const posRemainingQty = targetPos.quantity - closeQty;
 
-    const journalEntry: JournalTrade = {
+    cashAfterClose = round2(cashAfterClose + releasedMargin + grossPnl - exitCharges);
+    totalRealizedNetPnl = round2(totalRealizedNetPnl + netPnl);
+    totalCloseCharges = round2(totalCloseCharges + exitCharges);
+    remainingToClose -= closeQty;
+
+    newJournalEntries.push({
       id: `TRD-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`,
       instrumentId: targetPos.instrumentId,
       symbol: targetPos.symbol,
@@ -827,105 +1084,186 @@ function executeFill(
       strategy: targetPos.strategy,
       emotion: targetPos.emotion,
       confidenceLevel: targetPos.confidenceLevel,
-      regime: input.regime,
+      regime,
       rationale: targetPos.rationale,
-      exitReasoning: remainingQty > 0 ? `Partial exit (${closeQty} of ${targetPos.quantity})` : "Manual exit via Trade Terminal",
+      exitReasoning:
+        posRemainingQty > 0
+          ? `Partial exit (${closeQty} of ${targetPos.quantity})`
+          : existingOrderId
+            ? `Pending ${orderType} exit filled`
+            : "Manual exit via Trade Terminal",
       reflection: "",
       openedAt: targetPos.openedAt,
-      closedAt: now,
-    };
-
-    const updatedPositions =
-      remainingQty <= 0
-        ? state.positions.filter((p) => p.id !== targetPos.id)
-        : state.positions.map((p) =>
-            p.id === targetPos.id
-              ? {
-                  ...p,
-                  quantity: remainingQty,
-                  lots: Math.max(1, Math.round(remainingQty / instrument.lotSize)),
-                  marginBlocked: round2(p.marginBlocked - releasedMargin),
-                  entryCharges: round2(p.entryCharges - allocatedEntryCharges),
-                }
-              : p
-          );
-
-    const exitOrderRecord: PaperOrder = {
-      ...orderRecord,
-      product: targetPos.product,
-      quantity: closeQty,
-      filledQuantity: closeQty,
-    };
-
-    let closedState: PaperAccountState = {
-      ...state,
-      availableCash: round2(state.availableCash + releasedMargin + grossPnl - charges),
-      positions: updatedPositions,
-      orders: [exitOrderRecord, ...state.orders],
-      journal: [journalEntry, ...state.journal],
-    };
-
-    const fmtPrice = fillPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const fmtCharges = charges.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const fmtNet = `${netPnl >= 0 ? "+" : "-"}₹${Math.abs(netPnl).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    closedState = pushNotification(closedState, {
-      category: "ORDER",
-      title: remainingQty > 0 ? "Partial Position Sold" : "Position Closed",
-      message: `${input.side} ${closeQty} ${instrument.symbol} @ ₹${fmtPrice} · Net P&L ${fmtNet} (Exit charges ₹${fmtCharges}).`,
+      closedAt: nowIso,
     });
 
-    return {
-      state: closedState,
-      ok: true,
-      message: `${input.side} ${closeQty} ${instrument.symbol} @ ₹${fmtPrice} · Net P&L ${fmtNet} (Charges ₹${fmtCharges}).`,
+    if (posRemainingQty <= 0) {
+      positionUpdates.set(targetPos.id, null);
+    } else {
+      positionUpdates.set(targetPos.id, {
+        ...targetPos,
+        quantity: posRemainingQty,
+        lots: Math.max(1, Math.round(posRemainingQty / instrument.lotSize)),
+        marginBlocked: round2(targetPos.marginBlocked - releasedMargin),
+        entryCharges: round2(targetPos.entryCharges - allocatedEntryCharges),
+      });
+    }
+  }
+
+  // Step 2: Check margin & open new position for any excess quantity (e.g., own 10, sell 15 -> close 10 + open short 5)
+  let openMarginBlocked = 0;
+  let openCharges = 0;
+  let newOpenPosition: PaperPosition | null = null;
+
+  if (openExcessQty > 0) {
+    openMarginBlocked = computeRequiredMargin(instrument, product, side, fillPrice, openExcessQty);
+    openCharges = calculateIndianCharges({
+      segment: instrument.segment,
+      product,
+      side,
+      price: fillPrice,
+      quantity: openExcessQty,
+      brokeragePlan: state.brokeragePlan,
+    }).totalCharges;
+
+    if (openMarginBlocked + openCharges > cashAfterClose) {
+      const needed = round2(openMarginBlocked + openCharges);
+      const reason = `Insufficient virtual cash to fill ${side} ${openExcessQty} ${instrument.symbol}: need ₹${needed.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, available ₹${cashAfterClose.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`;
+      const rejectedState = pushNotification(
+        {
+          ...state,
+          orders: existingOrderId
+            ? state.orders.map((o) =>
+                o.id === existingOrderId
+                  ? { ...o, status: "REJECTED" as const, rejectionReason: reason }
+                  : o
+              )
+            : state.orders,
+        },
+        {
+          category: "ORDER",
+          title: "Order Rejected — Insufficient Virtual Cash",
+          message: reason,
+        }
+      );
+      return { state: rejectedState, ok: false, message: reason };
+    }
+
+    newOpenPosition = {
+      id: `POS-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`,
+      instrumentId: instrument.id,
+      symbol: instrument.symbol,
+      exchange: instrument.exchange,
+      segment: instrument.segment,
+      side,
+      product,
+      quantity: openExcessQty,
+      lots: Math.max(1, Math.round(openExcessQty / instrument.lotSize)),
+      entryPrice: fillPrice,
+      stopLossPrice,
+      targetPrice,
+      marginBlocked: openMarginBlocked,
+      entryCharges: openCharges,
+      strategy,
+      emotion,
+      confidenceLevel,
+      regime,
+      rationale: closeTotalQty > 0 ? `${rationale} (Reversal excess)` : rationale,
+      openedAt: nowIso,
     };
   }
 
-  const position: PaperPosition = {
-    id: `POS-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`,
-    instrumentId: instrument.id,
-    symbol: instrument.symbol,
-    exchange: instrument.exchange,
-    segment: instrument.segment,
-    side: input.side,
-    product: input.product,
-    quantity: fillQuantity,
-    lots: Math.max(1, Math.round(fillQuantity / instrument.lotSize)),
-    entryPrice: fillPrice,
-    stopLossPrice: input.stopLossPrice,
-    targetPrice: input.targetPrice,
-    marginBlocked,
-    entryCharges: charges,
-    strategy: input.strategy,
-    emotion: input.emotion,
-    confidenceLevel: input.confidenceLevel ?? 3,
-    regime: input.regime,
-    rationale: orderRecord.rationale,
-    openedAt: now,
-  };
+  const finalCash = round2(cashAfterClose - openMarginBlocked - openCharges);
+  const totalOrderCharges = round2(totalCloseCharges + openCharges);
+  const isPartial = fillQuantity < totalQuantity;
+
+  const updatedPositions: PaperPosition[] = [];
+  if (newOpenPosition) updatedPositions.push(newOpenPosition);
+  for (const pos of state.positions) {
+    if (positionUpdates.has(pos.id)) {
+      const updated = positionUpdates.get(pos.id);
+      if (updated) updatedPositions.push(updated);
+    } else {
+      updatedPositions.push(pos);
+    }
+  }
+
+  const updatedOrders: PaperOrder[] = existingOrderId
+    ? state.orders.map((item) =>
+        item.id === existingOrderId
+          ? {
+              ...item,
+              status: isPartial ? ("PARTIALLY_FILLED" as const) : ("FILLED" as const),
+              filledQuantity: item.filledQuantity + fillQuantity,
+              filledPrice: fillPrice,
+              charges: round2(totalOrderCharges),
+              filledAt: nowIso,
+            }
+          : item
+      )
+    : [
+        {
+          id: orderId,
+          instrumentId: instrument.id,
+          symbol: instrument.symbol,
+          exchange: instrument.exchange,
+          side,
+          orderType,
+          product,
+          tif,
+          quantity: totalQuantity,
+          filledQuantity: fillQuantity,
+          lots,
+          limitPrice: limitPrice ?? fillPrice,
+          triggerPrice,
+          stopLossPrice,
+          targetPrice,
+          filledPrice: fillPrice,
+          slippageAmount,
+          charges: totalOrderCharges,
+          status: isPartial ? "PARTIALLY_FILLED" : "FILLED",
+          strategy,
+          emotion,
+          confidenceLevel,
+          regime,
+          rationale,
+          createdAt: nowIso,
+          filledAt: nowIso,
+        },
+        ...state.orders,
+      ];
 
   let next: PaperAccountState = {
     ...state,
-    availableCash: round2(state.availableCash - marginBlocked - charges),
-    positions: [position, ...state.positions],
-    orders: [orderRecord, ...state.orders],
+    availableCash: finalCash,
+    positions: updatedPositions,
+    orders: updatedOrders,
+    journal: [...newJournalEntries, ...state.journal],
   };
 
-  next = pushNotification(next, {
-    category: "ORDER",
-    title: isPartial ? "Partial Order Execution" : "Simulated Order Executed",
-    message: isPartial
-      ? `Partially filled ${fillQuantity}/${totalQuantity} ${instrument.symbol} @ ₹${fillPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}. Remaining ${totalQuantity - fillQuantity} working in book.`
-      : `Filled ${input.side} ${fillQuantity} ${instrument.symbol} @ ₹${fillPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Est. charges ₹${charges.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`,
-  });
+  const fmtPrice = fillPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtCharges = totalOrderCharges.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtNet = `${totalRealizedNetPnl >= 0 ? "+" : "-"}₹${Math.abs(totalRealizedNetPnl).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-  return {
-    state: next,
-    ok: true,
-    message: isPartial
-      ? `Partial fill: ${fillQuantity}/${totalQuantity} ${instrument.symbol} @ ₹${fillPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}. Remainder queued.`
-      : `Filled ${input.side} ${fillQuantity} ${instrument.symbol} @ ₹${fillPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Charges ₹${charges.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`,
-  };
+  let title: string;
+  let msg: string;
+  if (closeTotalQty > 0 && openExcessQty > 0) {
+    title = "Position Reversed";
+    msg = `Closed ${closeTotalQty} ${instrument.symbol} (Net P&L ${fmtNet}) & opened ${side} ${openExcessQty} ${instrument.symbol} @ ₹${fmtPrice} (Charges ₹${fmtCharges}).`;
+  } else if (closeTotalQty > 0) {
+    const anyPartialRemaining = Array.from(positionUpdates.values()).some((v) => v !== null);
+    title = anyPartialRemaining ? "Partial Position Closed" : "Position Closed";
+    msg = `${side} ${closeTotalQty} ${instrument.symbol} @ ₹${fmtPrice} · Net P&L ${fmtNet} (Charges ₹${fmtCharges}).`;
+  } else if (isPartial) {
+    title = "Partial Order Execution";
+    msg = `Partially filled ${fillQuantity}/${totalQuantity} ${instrument.symbol} @ ₹${fmtPrice}. Remaining ${totalQuantity - fillQuantity} working in book.`;
+  } else {
+    title = existingOrderId ? `Pending ${orderType} Filled` : "Simulated Order Executed";
+    msg = `Filled ${side} ${fillQuantity} ${instrument.symbol} @ ₹${fmtPrice} (Charges ₹${fmtCharges}).`;
+  }
+
+  next = pushNotification(next, { category: "ORDER", title, message: msg });
+  return { state: next, ok: true, message: msg };
 }
 
 export function closePaperPosition(
@@ -1024,10 +1362,16 @@ export function closePaperPosition(
     journal: [journalEntry, ...state.journal],
   };
 
-  if (exitReason === "TARGET_HIT" || exitReason === "STOP_LOSS_HIT") {
+  if (exitReason === "TARGET_HIT" || exitReason === "STOP_LOSS_HIT" || exitReason === "AUTO_SQUARE_OFF") {
+    const title =
+      exitReason === "TARGET_HIT"
+        ? "Target Reached"
+        : exitReason === "STOP_LOSS_HIT"
+          ? "Stop-Loss Triggered"
+          : "Intraday Auto Square-Off";
     next = pushNotification(next, {
       category: "ORDER",
-      title: exitReason === "TARGET_HIT" ? "Target Reached" : "Stop-Loss Triggered",
+      title,
       message: `${pos.symbol} closed @ ₹${exitPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · Net P&L: ${netPnl >= 0 ? "+" : ""}₹${netPnl.toFixed(2)}`,
     });
   }
@@ -1037,105 +1381,126 @@ export function closePaperPosition(
 
 export function processMarketTickOnAccount(
   state: PaperAccountState,
-  quotes: Record<string, LiveQuote>
+  quotes: Record<string, LiveQuote>,
+  now: Date = new Date()
 ): { state: PaperAccountState; notifications: string[] } {
   let next = state;
   const notifications: string[] = [];
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
 
-  // 1. Check open positions for SL / Target triggers
+  // 1. Auto-square-off Intraday (MIS) positions at/after 3:20 PM IST or from prior trading days
+  for (const pos of [...next.positions]) {
+    if (pos.product !== "INTRADAY") continue;
+    if (!isIntradaySquareOffDue(pos.openedAt, pos.segment, now)) continue;
+    const q = quotes[pos.instrumentId];
+    const exitPrice = q ? (pos.side === "BUY" ? q.bid : q.ask) : pos.entryPrice;
+    const res = closePaperPosition(next, pos.id, exitPrice, "AUTO_SQUARE_OFF");
+    next = res.state;
+    notifications.push(
+      `Intraday auto square-off: Closed ${pos.symbol} @ ₹${exitPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net ₹${res.trade?.netPnl})`
+    );
+  }
+
+  // 2. Check open positions for SL / Target triggers (only while market is open; fill at actual market price on gaps)
   for (const pos of [...next.positions]) {
     const q = quotes[pos.instrumentId];
     if (!q) continue;
+    if (!isIndianMarketOpen(pos.segment, now)) continue;
+
     if (pos.side === "BUY") {
       if (pos.targetPrice !== undefined && q.bid >= pos.targetPrice) {
-        const res = closePaperPosition(next, pos.id, pos.targetPrice, "TARGET_HIT");
+        const execPrice = Math.max(pos.targetPrice, q.bid);
+        const res = closePaperPosition(next, pos.id, execPrice, "TARGET_HIT");
         next = res.state;
-        notifications.push(`Target hit: Closed ${pos.symbol} @ ₹${pos.targetPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net ₹${res.trade?.netPnl})`);
+        notifications.push(
+          `Target hit: Closed ${pos.symbol} @ ₹${execPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net ₹${res.trade?.netPnl})`
+        );
       } else if (pos.stopLossPrice !== undefined && q.bid <= pos.stopLossPrice) {
-        const res = closePaperPosition(next, pos.id, pos.stopLossPrice, "STOP_LOSS_HIT");
+        // Realistic market stop-loss fill: executes at current bid (honors gap-down below stop price)
+        const execPrice = q.bid;
+        const res = closePaperPosition(next, pos.id, execPrice, "STOP_LOSS_HIT");
         next = res.state;
-        notifications.push(`Stop-loss triggered: Closed ${pos.symbol} @ ₹${pos.stopLossPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net ₹${res.trade?.netPnl})`);
+        notifications.push(
+          `Stop-loss triggered: Closed ${pos.symbol} @ ₹${execPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net ₹${res.trade?.netPnl})`
+        );
       }
     } else {
       if (pos.targetPrice !== undefined && q.ask <= pos.targetPrice) {
-        const res = closePaperPosition(next, pos.id, pos.targetPrice, "TARGET_HIT");
+        const execPrice = Math.min(pos.targetPrice, q.ask);
+        const res = closePaperPosition(next, pos.id, execPrice, "TARGET_HIT");
         next = res.state;
-        notifications.push(`Target hit: Covered ${pos.symbol} @ ₹${pos.targetPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net ₹${res.trade?.netPnl})`);
+        notifications.push(
+          `Target hit: Covered ${pos.symbol} @ ₹${execPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net ₹${res.trade?.netPnl})`
+        );
       } else if (pos.stopLossPrice !== undefined && q.ask >= pos.stopLossPrice) {
-        const res = closePaperPosition(next, pos.id, pos.stopLossPrice, "STOP_LOSS_HIT");
+        // Realistic market stop-loss fill: executes at current ask (honors gap-up above stop price)
+        const execPrice = q.ask;
+        const res = closePaperPosition(next, pos.id, execPrice, "STOP_LOSS_HIT");
         next = res.state;
-        notifications.push(`Stop-loss triggered: Covered ${pos.symbol} @ ₹${pos.stopLossPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net ₹${res.trade?.netPnl})`);
+        notifications.push(
+          `Stop-loss triggered: Covered ${pos.symbol} @ ₹${execPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Net ₹${res.trade?.netPnl})`
+        );
       }
     }
   }
 
-  // 2. Complete any PARTIALLY_FILLED orders & check PENDING orders
+  // 3. Expire DAY / Auto-Limit orders and process PARTIALLY_FILLED & PENDING orders
   for (const ord of [...next.orders]) {
+    if (ord.status !== "PENDING" && ord.status !== "PARTIALLY_FILLED") continue;
+
+    const inst = getInstrumentById(ord.instrumentId);
+
+    // Expire AUTO-LIMIT wait window or DAY orders past market close / prior day
+    const expiredByTimestamp = Boolean(ord.expiresAt && nowMs > Date.parse(ord.expiresAt));
+    const expiredByDayRule = ord.tif === "DAY" && isDayOrderExpired(ord.createdAt, inst.segment, now);
+    if (expiredByTimestamp || expiredByDayRule) {
+      next = {
+        ...next,
+        orders: next.orders.map((item) => (item.id === ord.id ? { ...item, status: "EXPIRED" as const } : item)),
+      };
+      const label = ord.orderType === "AUTO-LIMIT" ? "Auto-Limit" : "DAY";
+      const msg = `${label} order expired: ${ord.side} ${ord.quantity} ${ord.symbol} cancelled at session end.`;
+      next = pushNotification(next, { category: "ORDER", title: `${label} Order Expired`, message: msg });
+      notifications.push(msg);
+      continue;
+    }
+
+    // Do not execute pending/partial fills while market is closed
+    if (!isIndianMarketOpen(inst.segment, now)) continue;
+
     const q = quotes[ord.instrumentId];
     if (!q) continue;
 
     if (ord.status === "PARTIALLY_FILLED" && ord.filledQuantity < ord.quantity) {
       const remQty = ord.quantity - ord.filledQuantity;
-      const inst = getInstrumentById(ord.instrumentId);
       const execPrice = ord.side === "BUY" ? q.ask : q.bid;
-      const addMargin = computeRequiredMargin(inst, ord.product, ord.side, execPrice, remQty);
-      const addCharges = calculateIndianCharges({
-        segment: inst.segment,
-        product: ord.product,
+      const res = applyFillToAccount(next, {
+        orderId: ord.id,
+        instrument: inst,
         side: ord.side,
-        price: execPrice,
-        quantity: remQty,
-        brokeragePlan: next.brokeragePlan,
-      }).totalCharges;
-      if (addMargin + addCharges <= next.availableCash) {
-        const now = new Date().toISOString();
-        next = {
-          ...next,
-          availableCash: round2(next.availableCash - addMargin - addCharges),
-          orders: next.orders.map((item) =>
-            item.id === ord.id
-              ? { ...item, filledQuantity: ord.quantity, status: "FILLED" as const, charges: round2(item.charges + addCharges), filledAt: now }
-              : item
-          ),
-          positions: [
-            {
-              id: `POS-${Date.now().toString(36).toUpperCase()}-R`,
-              instrumentId: inst.id,
-              symbol: inst.symbol,
-              exchange: inst.exchange,
-              segment: inst.segment,
-              side: ord.side,
-              product: ord.product,
-              quantity: remQty,
-              lots: Math.max(1, Math.round(remQty / inst.lotSize)),
-              entryPrice: execPrice,
-              stopLossPrice: ord.stopLossPrice,
-              targetPrice: ord.targetPrice,
-              marginBlocked: addMargin,
-              entryCharges: addCharges,
-              strategy: ord.strategy,
-              emotion: ord.emotion,
-              confidenceLevel: ord.confidenceLevel,
-              regime: ord.regime,
-              rationale: `${ord.rationale} (Remainder fill)`,
-              openedAt: now,
-            },
-            ...next.positions,
-          ],
-        };
-        notifications.push(`Remainder filled: +${remQty} ${ord.symbol} @ ₹${execPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-      }
-      continue;
-    }
-
-    if (ord.status !== "PENDING") continue;
-
-    if (ord.expiresAt && Date.now() > Date.parse(ord.expiresAt)) {
-      next = {
-        ...next,
-        orders: next.orders.map((item) => (item.id === ord.id ? { ...item, status: "CANCELLED" as const } : item)),
-      };
-      notifications.push(`Auto-Limit expired: ${ord.side} ${ord.symbol} cancelled after wait window.`);
+        orderType: ord.orderType,
+        product: ord.product,
+        tif: ord.tif,
+        totalQuantity: ord.quantity,
+        fillQuantity: remQty,
+        lots: Math.max(1, Math.round(remQty / inst.lotSize)),
+        limitPrice: ord.limitPrice,
+        triggerPrice: ord.triggerPrice,
+        stopLossPrice: ord.stopLossPrice,
+        targetPrice: ord.targetPrice,
+        fillPrice: execPrice,
+        slippageAmount: 0,
+        strategy: ord.strategy,
+        emotion: ord.emotion,
+        confidenceLevel: ord.confidenceLevel,
+        regime: ord.regime,
+        rationale: `${ord.rationale} (Remainder fill)`,
+        nowIso,
+        existingOrderId: ord.id,
+      });
+      next = res.state;
+      notifications.push(res.message);
       continue;
     }
 
@@ -1145,75 +1510,60 @@ export function processMarketTickOnAccount(
     if ((ord.orderType === "LIMIT" || ord.orderType === "AUTO-LIMIT") && ord.limitPrice !== undefined) {
       if (ord.side === "BUY" && q.ask <= ord.limitPrice) {
         triggered = true;
-        execPrice = ord.limitPrice;
+        execPrice = Math.min(ord.limitPrice, q.ask);
       } else if (ord.side === "SELL" && q.bid >= ord.limitPrice) {
         triggered = true;
-        execPrice = ord.limitPrice;
+        execPrice = Math.max(ord.limitPrice, q.bid);
       }
-    } else if ((ord.orderType === "SL" || ord.orderType === "SL-M") && ord.triggerPrice !== undefined) {
+    } else if (ord.orderType === "SL-M" && ord.triggerPrice !== undefined) {
       if (ord.side === "BUY" && q.last >= ord.triggerPrice) {
         triggered = true;
-        execPrice = ord.orderType === "SL" && ord.limitPrice ? Math.min(ord.limitPrice, q.ask) : q.ask;
+        execPrice = q.ask;
       } else if (ord.side === "SELL" && q.last <= ord.triggerPrice) {
         triggered = true;
-        execPrice = ord.orderType === "SL" && ord.limitPrice ? Math.max(ord.limitPrice, q.bid) : q.bid;
+        execPrice = q.bid;
+      }
+    } else if (ord.orderType === "SL" && ord.triggerPrice !== undefined && ord.limitPrice !== undefined) {
+      if (ord.side === "BUY" && q.last >= ord.triggerPrice && q.ask <= ord.limitPrice) {
+        triggered = true;
+        execPrice = q.ask;
+      } else if (ord.side === "SELL" && q.last <= ord.triggerPrice && q.bid >= ord.limitPrice) {
+        triggered = true;
+        execPrice = q.bid;
       }
     }
 
     if (triggered) {
-      const instrument = getInstrumentById(ord.instrumentId);
-      const marginBlocked = computeRequiredMargin(instrument, ord.product, ord.side, execPrice, ord.quantity);
-      const charges = calculateIndianCharges({
-        segment: instrument.segment,
-        product: ord.product,
+      const res = applyFillToAccount(next, {
+        orderId: ord.id,
+        instrument: inst,
         side: ord.side,
-        price: execPrice,
-        quantity: ord.quantity,
-        brokeragePlan: next.brokeragePlan,
-      }).totalCharges;
-
-      if (marginBlocked + charges <= next.availableCash) {
-        const now = new Date().toISOString();
-        next = {
-          ...next,
-          availableCash: round2(next.availableCash - marginBlocked - charges),
-          orders: next.orders.map((item) =>
-            item.id === ord.id
-              ? { ...item, status: "FILLED" as const, filledQuantity: ord.quantity, filledPrice: execPrice, charges, filledAt: now }
-              : item
-          ),
-          positions: [
-            {
-              id: `POS-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`,
-              instrumentId: instrument.id,
-              symbol: instrument.symbol,
-              exchange: instrument.exchange,
-              segment: instrument.segment,
-              side: ord.side,
-              product: ord.product,
-              quantity: ord.quantity,
-              lots: ord.lots,
-              entryPrice: execPrice,
-              stopLossPrice: ord.stopLossPrice,
-              targetPrice: ord.targetPrice,
-              marginBlocked,
-              entryCharges: charges,
-              strategy: ord.strategy,
-              emotion: ord.emotion,
-              confidenceLevel: ord.confidenceLevel,
-              regime: ord.regime,
-              rationale: ord.rationale,
-              openedAt: now,
-            },
-            ...next.positions,
-          ],
-        };
-        notifications.push(`Pending ${ord.orderType} filled: ${ord.side} ${ord.quantity} ${ord.symbol} @ ₹${execPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-      }
+        orderType: ord.orderType,
+        product: ord.product,
+        tif: ord.tif,
+        totalQuantity: ord.quantity,
+        fillQuantity: ord.quantity,
+        lots: ord.lots,
+        limitPrice: ord.limitPrice,
+        triggerPrice: ord.triggerPrice,
+        stopLossPrice: ord.stopLossPrice,
+        targetPrice: ord.targetPrice,
+        fillPrice: execPrice,
+        slippageAmount: 0,
+        strategy: ord.strategy,
+        emotion: ord.emotion,
+        confidenceLevel: ord.confidenceLevel,
+        regime: ord.regime,
+        rationale: ord.rationale,
+        nowIso,
+        existingOrderId: ord.id,
+      });
+      next = res.state;
+      notifications.push(res.message);
     }
   }
 
-  // 3. Check Price Alerts
+  // 4. Check Price Alerts
   let alertsChanged = false;
   const updatedAlerts = next.alerts.map((alert) => {
     if (!alert.active) return alert;
@@ -1225,7 +1575,7 @@ export function processMarketTickOnAccount(
     if (hit) {
       alertsChanged = true;
       notifications.push(`Price alert: ${alert.symbol} ${alert.condition.toLowerCase()} ₹${alert.targetPrice}`);
-      return { ...alert, active: false, triggeredAt: new Date().toISOString() };
+      return { ...alert, active: false, triggeredAt: nowIso };
     }
     return alert;
   });
@@ -1233,7 +1583,7 @@ export function processMarketTickOnAccount(
     next = { ...next, alerts: updatedAlerts };
   }
 
-  // 4. Automatic Virtual Capital Refill Check when depleted
+  // 5. Automatic Virtual Capital Refill Check when depleted
   if (next.autoRefillEnabled) {
     const usedMargin = next.positions.reduce((s, p) => s + p.marginBlocked, 0);
     const unreal = next.positions.reduce((s, p) => {

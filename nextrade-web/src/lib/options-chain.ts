@@ -59,7 +59,7 @@ export function generateOptionsChain(
   const spotPrice = futQuote ? Number((futQuote.last - (underlying === "NIFTY" ? 55 : 120)).toFixed(2)) : baseSpot;
   const spotChangePct = futQuote?.changePercent ?? 0.35;
   const stepSize = underlying === "NIFTY" ? 50 : 100;
-  const lotSize = underlying === "NIFTY" ? 75 : 30;
+  const lotSize = underlying === "NIFTY" ? 65 : 30;
   const atmStrike = Math.round(spotPrice / stepSize) * stepSize;
   const dteFactor = expiry === "WEEKLY" ? 1.0 : 1.75;
 

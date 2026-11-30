@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getInstrumentById, getMarketHoursLabel, isIndianMarketOpen } from "@/lib/paper-instruments";
+import { validateStopLossAndTarget, type OrderSide } from "@/lib/paper-engine";
 
 const ALLOWED_SIDES = new Set(["BUY", "SELL"]);
 const ALLOWED_TYPES = new Set(["MARKET", "LIMIT", "AUTO-LIMIT", "SL", "SL-M", "BRACKET", "COVER"]);
@@ -24,8 +26,8 @@ function checkRateLimit(ip: string, now: number): boolean {
 
 /**
  * Server-Side Simulated Order Payload Validator (`POST /api/trading/validate`).
- * Enforces per-IP rate limiting, payload size cap, order structure, numeric bounds,
- * and SL/Target invariants server-side without ever trusting client-supplied balances.
+ * Enforces per-IP rate limiting, payload size cap, IST market hours, order structure,
+ * numeric bounds, and side-relative SL/Target invariants server-side.
  */
 export async function POST(request: NextRequest) {
   const now = Date.now();
@@ -85,10 +87,22 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "INVALID_LOTS: Lots must be an integer between 1 and 10,000." }, { status: 400 });
   }
 
+  const instrument = getInstrumentById(instrumentId);
+  if (!isIndianMarketOpen(instrument.segment, new Date(now))) {
+    return NextResponse.json(
+      { ok: false, error: `MARKET_CLOSED: ${getMarketHoursLabel(instrument.segment)}.` },
+      { status: 400 }
+    );
+  }
+
   const stopLossPrice = body.stopLossPrice !== undefined ? Number(body.stopLossPrice) : undefined;
   const targetPrice = body.targetPrice !== undefined ? Number(body.targetPrice) : undefined;
   const limitPrice = body.limitPrice !== undefined ? Number(body.limitPrice) : undefined;
   const triggerPrice = body.triggerPrice !== undefined ? Number(body.triggerPrice) : undefined;
+  const refPrice =
+    body.entryPrice !== undefined
+      ? Number(body.entryPrice)
+      : limitPrice ?? triggerPrice;
 
   if (orderType === "COVER" && (!stopLossPrice || !Number.isFinite(stopLossPrice) || stopLossPrice <= 0)) {
     return NextResponse.json({ ok: false, error: "MISSING_SL: Cover orders require a positive stopLossPrice." }, { status: 400 });
@@ -106,9 +120,29 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "MISSING_TRIGGER_PRICE: SL/SL-M orders require a positive triggerPrice." }, { status: 400 });
   }
 
+  if (refPrice !== undefined && Number.isFinite(refPrice) && refPrice > 0) {
+    const slErr = validateStopLossAndTarget(side as OrderSide, refPrice, stopLossPrice, targetPrice);
+    if (slErr) {
+      return NextResponse.json({ ok: false, error: `INVALID_SL_TARGET: ${slErr}` }, { status: 400 });
+    }
+  } else if (stopLossPrice !== undefined && targetPrice !== undefined) {
+    if (side === "BUY" && stopLossPrice >= targetPrice) {
+      return NextResponse.json(
+        { ok: false, error: "INVALID_SL_TARGET: For BUY orders, stopLossPrice must be below targetPrice." },
+        { status: 400 }
+      );
+    }
+    if (side === "SELL" && stopLossPrice <= targetPrice) {
+      return NextResponse.json(
+        { ok: false, error: "INVALID_SL_TARGET: For SELL orders, stopLossPrice must be above targetPrice." },
+        { status: 400 }
+      );
+    }
+  }
+
   return NextResponse.json({
     ok: true,
     executionMode: "SIMULATED",
-    validatedAt: new Date().toISOString(),
+    validatedAt: new Date(now).toISOString(),
   });
 }

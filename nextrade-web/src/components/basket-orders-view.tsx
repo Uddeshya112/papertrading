@@ -66,8 +66,8 @@ const PRESET_STRATEGIES: Array<{
     bias: "Bullish",
     summary: "Defined-risk bullish spread: Buy ATM Call + Sell OTM Call.",
     legs: [
-      { instrumentId: "NFO:NIFTY-24500-CE", customLabel: "NIFTY 24500 CE", side: "BUY", orderType: "MARKET", lots: 1, lotSize: 75, price: 184.5, segment: "NSE_OPTIONS" },
-      { instrumentId: "NFO:NIFTY-24500-CE", customLabel: "NIFTY 24700 CE (Hedge)", side: "SELL", orderType: "MARKET", lots: 1, lotSize: 75, price: 92.0, segment: "NSE_OPTIONS" },
+      { instrumentId: "NFO:NIFTY-24500-CE", customLabel: "NIFTY 24500 CE", side: "BUY", orderType: "MARKET", lots: 1, lotSize: 65, price: 184.5, segment: "NSE_OPTIONS" },
+      { instrumentId: "NFO:NIFTY-24500-CE", customLabel: "NIFTY 24700 CE (Hedge)", side: "SELL", orderType: "MARKET", lots: 1, lotSize: 65, price: 92.0, segment: "NSE_OPTIONS" },
     ],
   },
   {
@@ -75,8 +75,8 @@ const PRESET_STRATEGIES: Array<{
     bias: "Bearish",
     summary: "Defined-risk bearish spread: Buy ATM Put + Sell lower-strike Put.",
     legs: [
-      { instrumentId: "NFO:NIFTY-24500-PE", customLabel: "NIFTY 24500 PE", side: "BUY", orderType: "MARKET", lots: 1, lotSize: 75, price: 158.0, segment: "NSE_OPTIONS" },
-      { instrumentId: "NFO:NIFTY-24500-PE", customLabel: "NIFTY 24300 PE (Hedge)", side: "SELL", orderType: "MARKET", lots: 1, lotSize: 75, price: 78.5, segment: "NSE_OPTIONS" },
+      { instrumentId: "NFO:NIFTY-24500-PE", customLabel: "NIFTY 24500 PE", side: "BUY", orderType: "MARKET", lots: 1, lotSize: 65, price: 158.0, segment: "NSE_OPTIONS" },
+      { instrumentId: "NFO:NIFTY-24500-PE", customLabel: "NIFTY 24300 PE (Hedge)", side: "SELL", orderType: "MARKET", lots: 1, lotSize: 65, price: 78.5, segment: "NSE_OPTIONS" },
     ],
   },
   {
@@ -84,10 +84,10 @@ const PRESET_STRATEGIES: Array<{
     bias: "Range-Bound",
     summary: "4-leg hedged theta strategy for sideways markets with capped max loss.",
     legs: [
-      { instrumentId: "NFO:NIFTY-24500-CE", customLabel: "NIFTY 24650 CE", side: "SELL", orderType: "MARKET", lots: 1, lotSize: 75, price: 112.0, segment: "NSE_OPTIONS" },
-      { instrumentId: "NFO:NIFTY-24500-CE", customLabel: "NIFTY 24800 CE (Wing)", side: "BUY", orderType: "MARKET", lots: 1, lotSize: 75, price: 54.0, segment: "NSE_OPTIONS" },
-      { instrumentId: "NFO:NIFTY-24500-PE", customLabel: "NIFTY 24350 PE", side: "SELL", orderType: "MARKET", lots: 1, lotSize: 75, price: 105.0, segment: "NSE_OPTIONS" },
-      { instrumentId: "NFO:NIFTY-24500-PE", customLabel: "NIFTY 24200 PE (Wing)", side: "BUY", orderType: "MARKET", lots: 1, lotSize: 75, price: 48.0, segment: "NSE_OPTIONS" },
+      { instrumentId: "NFO:NIFTY-24500-CE", customLabel: "NIFTY 24650 CE", side: "SELL", orderType: "MARKET", lots: 1, lotSize: 65, price: 112.0, segment: "NSE_OPTIONS" },
+      { instrumentId: "NFO:NIFTY-24500-CE", customLabel: "NIFTY 24800 CE (Wing)", side: "BUY", orderType: "MARKET", lots: 1, lotSize: 65, price: 54.0, segment: "NSE_OPTIONS" },
+      { instrumentId: "NFO:NIFTY-24500-PE", customLabel: "NIFTY 24350 PE", side: "SELL", orderType: "MARKET", lots: 1, lotSize: 65, price: 105.0, segment: "NSE_OPTIONS" },
+      { instrumentId: "NFO:NIFTY-24500-PE", customLabel: "NIFTY 24200 PE (Wing)", side: "BUY", orderType: "MARKET", lots: 1, lotSize: 65, price: 48.0, segment: "NSE_OPTIONS" },
     ],
   },
   {

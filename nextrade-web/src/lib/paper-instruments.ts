@@ -1,9 +1,10 @@
 /**
  * @module lib/paper-instruments
- * @description Multi-segment Indian market instrument catalog (NSE/BSE Equities, F&O, MCX, Currency, ETFs)
- * and stochastic market regime simulator (`BULL`, `SIDEWAYS`, `CORRECTION`, `VOLATILITY`).
+ * @description Multi-segment Indian market instrument catalog (NSE/BSE Equities, F&O, MCX, Currency, ETFs),
+ * IST market-hours enforcement, and anchor-bounded market tick simulator.
  *
- * Tick stepping respects segment-specific tick sizes (`roundToTick`) and regime drift/volatility profiles.
+ * Tick stepping respects segment-specific tick sizes (`roundToTick`), Indian exchange trading hours (IST),
+ * and tight mean-reversion around live delayed quote anchors so prices never drift far from reality.
  */
 
 export type MarketSegment =
@@ -63,6 +64,7 @@ export type LiveQuote = {
   changePercent: number;
   volume: number;
   openInterest?: number;
+  anchorPrice?: number;
   history: number[];
   updatedAt: string;
 };
@@ -81,31 +83,39 @@ export const REGIME_META: Record<
   MarketRegime,
   { label: string; drift: number; volMultiplier: number; description: string }
 > = {
+  SIDEWAYS: {
+    label: "Realistic / Sideways",
+    drift: 0.0,
+    volMultiplier: 0.55,
+    description: "Anchored to live quotes with minimal noise — ideal for realistic paper trading.",
+  },
   BULL: {
     label: "Trending Bull",
-    drift: 0.00055,
-    volMultiplier: 1.0,
-    description: "Steady upward momentum across indices and large caps.",
-  },
-  SIDEWAYS: {
-    label: "Sideways Consolidation",
-    drift: 0.0,
-    volMultiplier: 0.65,
-    description: "Range-bound price action ideal for testing mean-reversion and false breakouts.",
+    drift: 0.00006,
+    volMultiplier: 0.85,
+    description: "Gentle upward bias across indices and large caps.",
   },
   CORRECTION: {
     label: "Sharp Correction",
-    drift: -0.00075,
-    volMultiplier: 1.35,
+    drift: -0.00008,
+    volMultiplier: 1.15,
     description: "Broad sell-off testing stop-loss discipline and short-selling setups.",
   },
   VOLATILITY_SPIKE: {
     label: "RBI / Budget Volatility Spike",
-    drift: 0.0001,
-    volMultiplier: 2.25,
-    description: "High-volatility swings simulating macro announcements, slippage, and IV expansion.",
+    drift: 0.00002,
+    volMultiplier: 1.65,
+    description: "Higher-volatility swings simulating macro announcements, slippage, and IV expansion.",
   },
 };
+
+export const LEGACY_INSTRUMENT_ALIASES: Record<string, string> = {
+  "NSE:TATAMOTORS": "NSE:TMPV",
+};
+
+export function normalizeInstrumentId(id: string): string {
+  return LEGACY_INSTRUMENT_ALIASES[id] ?? id;
+}
 
 export const PAPER_INSTRUMENTS: PaperInstrument[] = [
   // NSE Cash Equities
@@ -222,9 +232,9 @@ export const PAPER_INSTRUMENTS: PaperInstrument[] = [
     tradingViewSymbol: "BSE:SBIN",
   },
   {
-    id: "NSE:TATAMOTORS",
-    symbol: "TATAMOTORS",
-    name: "Tata Motors Ltd",
+    id: "NSE:TMPV",
+    symbol: "TMPV",
+    name: "Tata Motors Passenger Vehicles Ltd (formerly TATAMOTORS)",
     exchange: "NSE",
     segment: "NSE_EQUITY",
     sector: "Automobiles",
@@ -232,10 +242,10 @@ export const PAPER_INSTRUMENTS: PaperInstrument[] = [
     lotSize: 1,
     tickSize: 0.05,
     marginPercent: 20,
-    basePrice: 918.0,
+    basePrice: 260.85,
     volatility: 0.0035,
     spreadBps: 6,
-    tradingViewSymbol: "BSE:TATAMOTORS",
+    tradingViewSymbol: "BSE:TMPV",
   },
   // BSE Cash Equities
   {
@@ -279,7 +289,7 @@ export const PAPER_INSTRUMENTS: PaperInstrument[] = [
     segment: "NSE_FUTURES",
     sector: "Index Derivatives",
     currency: "INR",
-    lotSize: 75,
+    lotSize: 65,
     tickSize: 0.05,
     marginPercent: 14, // SPAN + Exposure margin
     basePrice: 24560.0,
@@ -316,7 +326,7 @@ export const PAPER_INSTRUMENTS: PaperInstrument[] = [
     segment: "NSE_OPTIONS",
     sector: "Index Options",
     currency: "INR",
-    lotSize: 75,
+    lotSize: 65,
     tickSize: 0.05,
     marginPercent: 100, // Full premium for buying; seller margin handled in engine
     basePrice: 184.5,
@@ -344,7 +354,7 @@ export const PAPER_INSTRUMENTS: PaperInstrument[] = [
     segment: "NSE_OPTIONS",
     sector: "Index Options",
     currency: "INR",
-    lotSize: 75,
+    lotSize: 65,
     tickSize: 0.05,
     marginPercent: 100,
     basePrice: 158.0,
@@ -483,6 +493,115 @@ export const PAPER_INSTRUMENTS: PaperInstrument[] = [
   },
 ];
 
+// ============================================================================
+// Indian Market Hours (IST / Asia/Kolkata)
+// ============================================================================
+
+export type IstTimeParts = {
+  weekday: string; // "Mon", "Tue", ...
+  isWeekend: boolean;
+  dateKey: string; // "YYYY-MM-DD" in IST
+  hours: number;
+  minutes: number;
+  totalMinutes: number;
+};
+
+export function getIstTimeParts(now: Date = new Date()): IstTimeParts {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    weekday: "short",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(now);
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== "literal") map[p.type] = p.value;
+  }
+  const weekday = map.weekday ?? "Mon";
+  const isWeekend = weekday === "Sat" || weekday === "Sun";
+  const year = map.year ?? "2026";
+  const month = map.month ?? "01";
+  const day = map.day ?? "01";
+  const hours = Number(map.hour ?? "0") % 24;
+  const minutes = Number(map.minute ?? "0");
+  return {
+    weekday,
+    isWeekend,
+    dateKey: `${year}-${month}-${day}`,
+    hours,
+    minutes,
+    totalMinutes: hours * 60 + minutes,
+  };
+}
+
+/**
+ * Checks whether Indian market trading hours are currently active in IST:
+ * - NSE/BSE Equities, F&O, ETFs, Currency: Mon–Fri 09:15 – 15:30 IST
+ * - MCX Commodities: Mon–Fri 09:00 – 23:30 IST
+ */
+export function isIndianMarketOpen(segment?: MarketSegment, now: Date = new Date()): boolean {
+  const ist = getIstTimeParts(now);
+  if (ist.isWeekend) return false;
+  if (segment === "MCX_COMMODITY") {
+    return ist.totalMinutes >= 9 * 60 && ist.totalMinutes < 23 * 60 + 30;
+  }
+  return ist.totalMinutes >= 9 * 60 + 15 && ist.totalMinutes < 15 * 60 + 30;
+}
+
+export function getMarketHoursLabel(segment?: MarketSegment): string {
+  if (segment === "MCX_COMMODITY") return "MCX hours: 9:00 AM – 11:30 PM IST (Mon–Fri)";
+  return "NSE/BSE hours: 9:15 AM – 3:30 PM IST (Mon–Fri)";
+}
+
+/**
+ * True when intraday (MIS) auto-square-off window has been reached (3:20 PM IST for NSE/BSE, 11:20 PM IST for MCX)
+ * or when a position was opened on a prior IST calendar day.
+ */
+export function isIntradaySquareOffDue(
+  openedAtIso: string,
+  segment: MarketSegment,
+  now: Date = new Date()
+): boolean {
+  const nowIst = getIstTimeParts(now);
+  const openedDate = new Date(openedAtIso);
+  if (Number.isFinite(openedDate.getTime())) {
+    const openedIst = getIstTimeParts(openedDate);
+    if (openedIst.dateKey < nowIst.dateKey) return true;
+  }
+  if (nowIst.isWeekend) return true;
+  const squareOffMin = segment === "MCX_COMMODITY" ? 23 * 60 + 20 : 15 * 60 + 20;
+  return nowIst.totalMinutes >= squareOffMin;
+}
+
+/**
+ * True when a DAY order has expired (prior IST calendar day or past today's market close).
+ */
+export function isDayOrderExpired(
+  createdAtIso: string,
+  segment: MarketSegment,
+  now: Date = new Date()
+): boolean {
+  const nowIst = getIstTimeParts(now);
+  const createdDate = new Date(createdAtIso);
+  if (Number.isFinite(createdDate.getTime())) {
+    const createdIst = getIstTimeParts(createdDate);
+    if (createdIst.dateKey < nowIst.dateKey) return true;
+  }
+  const closeMin = segment === "MCX_COMMODITY" ? 23 * 60 + 30 : 15 * 60 + 30;
+  return nowIst.isWeekend || nowIst.totalMinutes >= closeMin;
+}
+
+export function getMarketCloseIso(segment: MarketSegment, now: Date = new Date()): string {
+  const ist = getIstTimeParts(now);
+  const closeTime = segment === "MCX_COMMODITY" ? "23:30:00" : "15:30:00";
+  return `${ist.dateKey}T${closeTime}+05:30`;
+}
+
 export function roundToTick(price: number, tickSize: number): number {
   const rounded = Math.round(price / tickSize) * tickSize;
   const decimals = tickSize < 0.01 ? 4 : 2;
@@ -491,13 +610,13 @@ export function roundToTick(price: number, tickSize: number): number {
 
 export function createInitialQuotes(): Record<string, LiveQuote> {
   const quotes: Record<string, LiveQuote> = {};
-  const now = new Date().toISOString();
+  const fixedInitTs = "2026-01-01T09:15:00.000Z";
 
   for (const inst of PAPER_INSTRUMENTS) {
     const history: number[] = [];
     let p = inst.basePrice * (1 - inst.volatility * 2);
     for (let i = 0; i < 36; i++) {
-      const wave = Math.sin(i * 0.45 + inst.basePrice % 7) * inst.volatility * 0.85;
+      const wave = Math.sin(i * 0.45 + (inst.basePrice % 7)) * inst.volatility * 0.85;
       p = roundToTick(p * (1 + wave + (i > 24 ? inst.volatility * 0.12 : 0)), inst.tickSize);
       history.push(p);
     }
@@ -524,13 +643,13 @@ export function createInitialQuotes(): Record<string, LiveQuote> {
       ask,
       change,
       changePercent,
-      volume: Math.floor(120000 + (inst.basePrice * 137) % 850000),
+      volume: Math.floor(120000 + ((inst.basePrice * 137) % 850000)),
       openInterest:
         inst.segment === "NSE_FUTURES" || inst.segment === "NSE_OPTIONS" || inst.segment === "MCX_COMMODITY"
-          ? Math.floor(450000 + (inst.basePrice * 91) % 1900000)
+          ? Math.floor(450000 + ((inst.basePrice * 91) % 1900000))
           : undefined,
       history,
-      updatedAt: now,
+      updatedAt: fixedInitTs,
     };
   }
   return quotes;
@@ -538,32 +657,58 @@ export function createInitialQuotes(): Record<string, LiveQuote> {
 
 export function stepMarketQuotes(
   prevQuotes: Record<string, LiveQuote>,
-  regime: MarketRegime
+  regime: MarketRegime,
+  now: Date = new Date()
 ): Record<string, LiveQuote> {
   const meta = REGIME_META[regime];
   const nextQuotes: Record<string, LiveQuote> = {};
-  const now = new Date().toISOString();
+  const nowIso = now.toISOString();
 
   for (const inst of PAPER_INSTRUMENTS) {
     const prev = prevQuotes[inst.id];
     if (!prev) continue;
+
+    // Do not move prices outside Indian market hours for this segment
+    if (!isIndianMarketOpen(inst.segment, now)) {
+      nextQuotes[inst.id] = prev;
+      continue;
+    }
 
     // Box-Muller approximate Gaussian shock
     const u1 = Math.max(1e-7, Math.random());
     const u2 = Math.random();
     const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
 
-    const sigma = inst.volatility * meta.volMultiplier;
-    const meanReversion = ((inst.basePrice - prev.last) / inst.basePrice) * 0.015;
-    let pctMove = meta.drift + meanReversion + z * sigma;
+    const hasLiveAnchor = typeof prev.anchorPrice === "number" && prev.anchorPrice > 0;
+    let rawNext: number;
 
-    // Options reflect mild theta decay + amplified volatility
-    if (inst.segment === "NSE_OPTIONS" && inst.greeks) {
-      const thetaImpact = (inst.greeks.theta / Math.max(prev.last, 10)) * 0.004;
-      pctMove += thetaImpact;
+    if (hasLiveAnchor) {
+      // Keep simulated micro-ticks tightly anchored (±0.35%) to real delayed feed so prices never drift and snap back
+      const anchor = prev.anchorPrice!;
+      const microSigma = inst.volatility * Math.min(meta.volMultiplier, 1.2) * 0.15;
+      const pullToAnchor = ((anchor - prev.last) / anchor) * 0.25;
+      const pctMove = pullToAnchor + z * microSigma;
+      const minBound = anchor * 0.9965;
+      const maxBound = anchor * 1.0035;
+      rawNext = Math.min(maxBound, Math.max(minBound, prev.last * (1 + pctMove)));
+    } else {
+      const sigma = inst.volatility * meta.volMultiplier * 0.35;
+      const reference = prev.prevClose > 0 ? prev.prevClose : inst.basePrice;
+      const meanReversion = ((reference - prev.last) / reference) * 0.04;
+      let pctMove = meta.drift + meanReversion + z * sigma;
+
+      if (inst.segment === "NSE_OPTIONS" && inst.greeks) {
+        const thetaImpact = (inst.greeks.theta / Math.max(prev.last, 10)) * 0.002;
+        pctMove += thetaImpact;
+      }
+
+      const maxBand = regime === "VOLATILITY_SPIKE" ? 0.07 : 0.04;
+      rawNext = Math.min(
+        reference * (1 + maxBand),
+        Math.max(reference * (1 - maxBand), prev.last * (1 + pctMove))
+      );
     }
 
-    const rawNext = prev.last * (1 + pctMove);
     const last = roundToTick(Math.max(inst.tickSize * 5, rawNext), inst.tickSize);
     const spreadMultiplier = regime === "VOLATILITY_SPIKE" ? 1.8 : 1.0;
     const halfSpread = last * ((inst.spreadBps * spreadMultiplier) / 20000);
@@ -589,14 +734,15 @@ export function stepMarketQuotes(
         ? Math.max(1000, prev.openInterest + Math.floor((Math.random() - 0.48) * 1800))
         : undefined,
       history,
-      updatedAt: now,
+      updatedAt: nowIso,
     };
   }
   return nextQuotes;
 }
 
 export function getInstrumentById(id: string): PaperInstrument {
-  return PAPER_INSTRUMENTS.find((item) => item.id === id) ?? PAPER_INSTRUMENTS[0];
+  const normalized = normalizeInstrumentId(id);
+  return PAPER_INSTRUMENTS.find((item) => item.id === normalized) ?? PAPER_INSTRUMENTS[0];
 }
 
 const QUOTES_SESSION_KEY = "tradeguru_quotes_snapshot_v1";
@@ -652,8 +798,9 @@ export function loadSessionQuotes(): Record<string, LiveQuote> {
     }
     const merged: Record<string, LiveQuote> = { ...fresh };
     for (const [id, q] of Object.entries(parsed.quotes)) {
-      if (merged[id] && Number.isFinite(q.last) && q.last > 0) {
-        merged[id] = { ...merged[id], ...q };
+      const normalizedId = normalizeInstrumentId(id);
+      if (merged[normalizedId] && Number.isFinite(q.last) && q.last > 0) {
+        merged[normalizedId] = { ...merged[normalizedId], ...q, instrumentId: normalizedId };
       }
     }
     return merged;

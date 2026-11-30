@@ -41,13 +41,13 @@ export function PsychologyChallengesView({ studentName, account, onAddPsychology
   const teacher = useMemo(() => diagnoseTradingReport(account), [account]);
 
   const challengeStats = useMemo(() => {
-    let totalXp = account.completedCourseIds.length * 40 + account.psychologyLogs.length * 30;
     const items = CHALLENGES.map((c) => {
       const p = c.progress(account);
       const completed = p.current >= p.target;
-      if (completed) totalXp += c.xp;
       return { ...c, ...p, completed, pct: Math.min(100, Math.round((p.current / p.target) * 100)) };
     });
+    const challengeXp = items.reduce((sum, item) => sum + (item.completed ? item.xp : 0), 0);
+    const totalXp = account.completedCourseIds.length * 40 + account.psychologyLogs.length * 30 + challengeXp;
     const level = Math.floor(totalXp / 300) + 1;
     const completedCount = items.filter((i) => i.completed).length;
     return { items, totalXp, level, completedCount };

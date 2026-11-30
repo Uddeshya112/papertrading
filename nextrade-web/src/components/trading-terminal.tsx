@@ -163,24 +163,20 @@ export function TradingTerminal({
 
   const inWatchlist = account.watchlist.includes(instrument.id);
 
-  const teacherFeedback = useMemo(
-    () =>
-      teacherMode
-        ? evaluatePreTradeMistakes({
-            account,
-            instrumentId: instrument.id,
-            side,
-            orderType,
-            entryPrice: activePrice,
-            quantity,
-            stopLossPrice: stopLossPrice ? Number(stopLossPrice) : undefined,
-            targetPrice: targetPrice ? Number(targetPrice) : undefined,
-            emotion,
-            rationale,
-          })
-        : [],
-    [teacherMode, account, instrument.id, side, orderType, activePrice, quantity, stopLossPrice, targetPrice, emotion, rationale]
-  );
+  const teacherFeedback = teacherMode
+    ? evaluatePreTradeMistakes({
+        account,
+        instrumentId: instrument.id,
+        side,
+        orderType,
+        entryPrice: activePrice,
+        quantity,
+        stopLossPrice: stopLossPrice ? Number(stopLossPrice) : undefined,
+        targetPrice: targetPrice ? Number(targetPrice) : undefined,
+        emotion,
+        rationale,
+      })
+    : [];
 
   function applyTeacherAutoFix() {
     const slDist = Math.max(instrument.tickSize * 4, activePrice * 0.015);

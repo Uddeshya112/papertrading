@@ -63,8 +63,6 @@ type Props = {
 type DrawTool = "NONE" | "HLINE" | "TRENDLINE";
 type TrendDrawing = { x1: number; y1: number; x2: number; y2: number };
 
-const ORDER_TYPES: OrderType[] = ["MARKET", "LIMIT", "AUTO-LIMIT", "SL", "SL-M", "BRACKET", "COVER"];
-
 export function ProTerminalView({
   account,
   quotes,
@@ -90,11 +88,12 @@ export function ProTerminalView({
   const [watchlistOpen, setWatchlistOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(uiMode === "PRO");
   const [depthOpen, setDepthOpen] = useState(uiMode === "PRO");
-
-  useEffect(() => {
+  const [prevUiMode, setPrevUiMode] = useState(uiMode);
+  if (prevUiMode !== uiMode) {
+    setPrevUiMode(uiMode);
     setAdvancedOpen(uiMode === "PRO");
     setDepthOpen(uiMode === "PRO");
-  }, [uiMode]);
+  }
 
   // Indicators & drawing tools
   const [showSma, setShowSma] = useState(false);
@@ -124,21 +123,24 @@ export function ProTerminalView({
   const [targetPrice, setTargetPrice] = useState("");
   const [strategy, setStrategy] = useState<StrategyTag>("Positional / Delivery");
   const [emotion, setEmotion] = useState<EmotionTag>("Disciplined");
-  const [confidenceLevel, setConfidenceLevel] = useState(4);
+  const confidenceLevel = 4;
   const [rationale, setRationale] = useState("");
   const [riskPctHelper, setRiskPctHelper] = useState(1);
   const [confirmPending, setConfirmPending] = useState<PlaceOrderInput | null>(null);
 
   // Reset order ticket prices and drawings whenever the active symbol changes
-  useEffect(() => {
+  const [prevSelectedId, setPrevSelectedId] = useState(selectedId);
+  if (prevSelectedId !== selectedId) {
+    setPrevSelectedId(selectedId);
     setLimitPrice("");
     setTriggerPrice("");
     setStopLossPrice("");
     setTargetPrice("");
+    setQtyHint("");
     setHLines([]);
     setTrendLines([]);
     setPendingTrendStart(null);
-  }, [selectedId]);
+  }
 
   // Keyboard shortcuts: B = Buy, S = Sell, F = Fullscreen, Escape = Close Fullscreen/Modal
   useEffect(() => {
@@ -169,13 +171,15 @@ export function ProTerminalView({
   const availableStrategies = effectiveProduct === "DELIVERY"
     ? STRATEGY_TAGS.filter((s) => s !== "Intraday Breakout")
     : STRATEGY_TAGS;
-  useEffect(() => {
+  const [prevEffectiveProduct, setPrevEffectiveProduct] = useState(effectiveProduct);
+  if (prevEffectiveProduct !== effectiveProduct) {
+    setPrevEffectiveProduct(effectiveProduct);
     if (effectiveProduct === "DELIVERY" && strategy === "Intraday Breakout") {
       setStrategy("Positional / Delivery");
     } else if (effectiveProduct === "INTRADAY" && strategy === "Positional / Delivery") {
       setStrategy("Intraday Breakout");
     }
-  }, [effectiveProduct, strategy]);
+  }
 
   const baseCandles = useMemo(
     () => generateCandles(instrument, undefined, timeframe, 56),
@@ -229,14 +233,7 @@ export function ProTerminalView({
     ? 0
     : computeRequiredMargin(instrument, effectiveProduct, side, activePrice, quantity);
 
-  // Clear stale Limit/SL/Target prices when switching instruments
-  useEffect(() => {
-    setLimitPrice("");
-    setTriggerPrice("");
-    setStopLossPrice("");
-    setTargetPrice("");
-    setQtyHint("");
-  }, [instrument.id]);
+
   const estCharges = calculateIndianCharges({
     segment: instrument.segment,
     product: effectiveProduct,

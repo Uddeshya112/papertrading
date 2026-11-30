@@ -20,14 +20,14 @@ export function ScrollReveal({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setVisible(true);
-      return;
-    }
     const el = ref.current;
-    if (!el || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
-      return;
+    if (
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+      !el ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      const rafId = window.requestAnimationFrame(() => setVisible(true));
+      return () => window.cancelAnimationFrame(rafId);
     }
     const observer = new IntersectionObserver(
       (entries) => {
