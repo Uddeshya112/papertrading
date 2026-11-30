@@ -25,13 +25,15 @@ function test(name, fn) {
 
 console.log("=== TradeGuru AI Financial Security & Database Architecture Suite ===\n");
 
-test("All 15 incremental migrations (001–015) exist and preserve 001/002 untouched", () => {
+test("All 17 incremental migrations (001–017) exist and preserve 001/002 untouched", () => {
   const migDir = path.join(repoRoot, "supabase/migrations");
   const files = fs.readdirSync(migDir).filter((f) => f.endsWith(".sql")).sort();
-  assert.equal(files.length, 15, `Expected 15 migration files, found ${files.length}`);
+  assert.equal(files.length, 17, `Expected 17 migration files, found ${files.length}`);
   assert.equal(files[0], "001_tradeguru_schema.sql");
   assert.equal(files[1], "002_enterprise_hardening.sql");
   assert.equal(files[14], "015_database_functions.sql");
+  assert.equal(files[15], "016_security_audit_fixes.sql");
+  assert.equal(files[16], "017_protect_cash_balance.sql");
 });
 
 test("Zero floating-point monetary types (FLOAT/DOUBLE/REAL) across all 15 SQL migrations", () => {
@@ -116,6 +118,14 @@ test("All 9 required Database & Security docs exist in docs/db-security/ plus li
     assert.ok(fs.existsSync(path.join(repoRoot, "docs/db-security", doc)), `Missing docs/db-security/${doc}`);
   }
   assert.ok(fs.existsSync(path.join(repoRoot, "supabase/tests/rls_and_ledger_security_test.sql")), "Missing live SQL RLS test script");
+});
+
+
+test("Server-side /api/account/sync enforces Bearer JWT auth and ledger cash reconciliation", () => {
+  const syncRoute = fs.readFileSync(path.join(webRoot, "src/app/api/account/sync/route.ts"), "utf8");
+  assert.ok(syncRoute.includes("status: 401"), "Account sync route missing 401 unauthenticated guard");
+  assert.ok(syncRoute.includes("supabase.auth.getUser(token)"), "Account sync route must verify JWT server-side");
+  assert.ok(syncRoute.includes("reconcileAccountState"), "Account sync route must reconcile cash server-side");
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

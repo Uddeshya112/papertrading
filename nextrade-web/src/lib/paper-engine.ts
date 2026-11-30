@@ -265,6 +265,7 @@ export type PaperAccountState = {
   simulateSlippage: boolean;
   slippageBps: number;
   confirmBeforeOrder: boolean;
+  ignoreMarketHours: boolean;
   autoRefillEnabled: boolean;
   autoRefillThreshold: number;
   resetCount: number;
@@ -319,6 +320,7 @@ export function createDefaultPaperState(
     simulateSlippage: true,
     slippageBps: 5,
     confirmBeforeOrder: false,
+    ignoreMarketHours: true,
     autoRefillEnabled: true,
     autoRefillThreshold: 25000,
     resetCount: 0,
@@ -703,8 +705,8 @@ export function placePaperOrder(
 ): { state: PaperAccountState; message: string; ok: boolean } {
   const instrument = getInstrumentById(input.instrumentId);
 
-  // Enforce Indian market trading hours (IST)
-  if (!isIndianMarketOpen(instrument.segment, now)) {
+  // Enforce Indian market trading hours (IST) unless Practice 24x7 Mode is enabled
+  if (!state.ignoreMarketHours && !isIndianMarketOpen(instrument.segment, now)) {
     const hoursMsg = getMarketHoursLabel(instrument.segment);
     return {
       state,
@@ -1392,6 +1394,7 @@ export function processMarketTickOnAccount(
   // 1. Auto-square-off Intraday (MIS) positions at/after 3:20 PM IST or from prior trading days
   for (const pos of [...next.positions]) {
     if (pos.product !== "INTRADAY") continue;
+    if (next.ignoreMarketHours) continue;
     if (!isIntradaySquareOffDue(pos.openedAt, pos.segment, now)) continue;
     const q = quotes[pos.instrumentId];
     const exitPrice = q ? (pos.side === "BUY" ? q.bid : q.ask) : pos.entryPrice;
@@ -1406,7 +1409,7 @@ export function processMarketTickOnAccount(
   for (const pos of [...next.positions]) {
     const q = quotes[pos.instrumentId];
     if (!q) continue;
-    if (!isIndianMarketOpen(pos.segment, now)) continue;
+    if (!next.ignoreMarketHours && !isIndianMarketOpen(pos.segment, now)) continue;
 
     if (pos.side === "BUY") {
       if (pos.targetPrice !== undefined && q.bid >= pos.targetPrice) {
@@ -1453,7 +1456,7 @@ export function processMarketTickOnAccount(
 
     // Expire AUTO-LIMIT wait window or DAY orders past market close / prior day
     const expiredByTimestamp = Boolean(ord.expiresAt && nowMs > Date.parse(ord.expiresAt));
-    const expiredByDayRule = ord.tif === "DAY" && isDayOrderExpired(ord.createdAt, inst.segment, now);
+    const expiredByDayRule = !next.ignoreMarketHours && ord.tif === "DAY" && isDayOrderExpired(ord.createdAt, inst.segment, now);
     if (expiredByTimestamp || expiredByDayRule) {
       next = {
         ...next,
@@ -1467,7 +1470,7 @@ export function processMarketTickOnAccount(
     }
 
     // Do not execute pending/partial fills while market is closed
-    if (!isIndianMarketOpen(inst.segment, now)) continue;
+    if (!next.ignoreMarketHours && !isIndianMarketOpen(inst.segment, now)) continue;
 
     const q = quotes[ord.instrumentId];
     if (!q) continue;

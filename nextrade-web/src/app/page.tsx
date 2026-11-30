@@ -448,7 +448,7 @@ export default function Home() {
       const now = new Date();
       setMarketOpen(isIndianMarketOpen("NSE_EQUITY", now));
       setQuotes((prevQuotes) => {
-        const nextQuotes = stepMarketQuotes(prevQuotes, regime, now);
+        const nextQuotes = stepMarketQuotes(prevQuotes, regime, now, account.ignoreMarketHours);
         setAccount((prevAcc) => {
           const { state: updated, notifications } = processMarketTickOnAccount(prevAcc, nextQuotes, now);
           if (notifications.length > 0) setNotice(notifications[0]);
@@ -486,7 +486,7 @@ export default function Home() {
       });
     }, 1800);
     return () => window.clearInterval(timer);
-  }, [simRunning, regime]);
+  }, [simRunning, regime, account.ignoreMarketHours]);
 
   // Supabase Auth
   useEffect(() => {
@@ -921,8 +921,23 @@ export default function Home() {
                 Pro
               </button>
             </div>
-            <span className="source-tag" title="Market status, data source & cloud sync">
-              {marketOpen === false ? "Market Closed (IST)" : marketOpen === true ? "Market Open (IST)" : "IST"} · {liveFeedSource} · {cloudStatus === "SYNCED" ? "Cloud Synced ✓" : cloudStatus === "SYNCING" ? "Syncing…" : "Local Mode"}
+            <button
+              type="button"
+              className={`nt-pill${account.ignoreMarketHours ? " active" : ""}`}
+              title="Toggle 24x7 Practice Mode (ignores NSE/BSE 9:15 AM–3:30 PM IST market hours & holidays for anytime demos)"
+              onClick={() => {
+                setAccount((prev) => ({ ...prev, ignoreMarketHours: !prev.ignoreMarketHours }));
+                setNotice(
+                  !account.ignoreMarketHours
+                    ? "Practice Mode ON: Market hours ignored (24×7 trading enabled)."
+                    : "Live Market Hours ON: Enforcing NSE/BSE 9:15 AM – 3:30 PM IST & holidays."
+                );
+              }}
+            >
+              {account.ignoreMarketHours ? "Practice 24×7: ON" : marketOpen === false ? "Market Closed (IST)" : "Live Hours (IST)"}
+            </button>
+            <span className="source-tag" title="Data source & cloud sync">
+              {liveFeedSource} · {cloudStatus === "SYNCED" ? "Cloud Synced ✓" : cloudStatus === "SYNCING" ? "Syncing…" : "Local Mode"}
             </span>
             <button type="button" className="nt-pill" aria-label="Notifications" onClick={() => setNotifOpen((v) => !v)} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
               <NavIcon name="Bell" size={16} /> {unreadNotifs > 0 ? unreadNotifs : ""}

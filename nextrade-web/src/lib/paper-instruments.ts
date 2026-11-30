@@ -539,17 +539,45 @@ export function getIstTimeParts(now: Date = new Date()): IstTimeParts {
   };
 }
 
+/** Official 2026 NSE/BSE trading holidays (YYYY-MM-DD in IST). */
+export const NSE_HOLIDAYS_2026 = new Set<string>([
+  "2026-01-26", // Republic Day
+  "2026-02-15", // Mahashivratri
+  "2026-03-03", // Holi
+  "2026-03-26", // Shri Ram Navami
+  "2026-03-31", // Shri Mahavir Jayanti
+  "2026-04-03", // Good Friday
+  "2026-04-14", // Dr. Baba Saheb Ambedkar Jayanti
+  "2026-05-01", // Maharashtra Day
+  "2026-05-27", // Bakri Id
+  "2026-06-26", // Muharram
+  "2026-08-15", // Independence Day
+  "2026-09-14", // Ganesh Chaturthi
+  "2026-10-02", // Mahatma Gandhi Jayanti
+  "2026-10-20", // Dussehra
+  "2026-11-10", // Diwali-Balipratipada
+  "2026-11-24", // Prakash Gurpurb Sri Guru Nanak Dev
+  "2026-12-25", // Christmas
+]);
+
 /**
  * Checks whether Indian market trading hours are currently active in IST:
- * - NSE/BSE Equities, F&O, ETFs, Currency: Mon–Fri 09:15 – 15:30 IST
- * - MCX Commodities: Mon–Fri 09:00 – 23:30 IST
+ * - When `ignoreMarketHours` is true (Practice 24x7 Mode), always returns true.
+ * - NSE/BSE Equities, F&O, ETFs, Currency: Mon–Fri (excluding NSE holidays) 09:15 – 15:30 IST.
+ * - MCX Commodities: Mon–Fri 09:00 – 23:30 IST.
  */
-export function isIndianMarketOpen(segment?: MarketSegment, now: Date = new Date()): boolean {
+export function isIndianMarketOpen(
+  segment?: MarketSegment,
+  now: Date = new Date(),
+  ignoreMarketHours = false
+): boolean {
+  if (ignoreMarketHours) return true;
   const ist = getIstTimeParts(now);
   if (ist.isWeekend) return false;
   if (segment === "MCX_COMMODITY") {
     return ist.totalMinutes >= 9 * 60 && ist.totalMinutes < 23 * 60 + 30;
   }
+  if (NSE_HOLIDAYS_2026.has(ist.dateKey)) return false;
   return ist.totalMinutes >= 9 * 60 + 15 && ist.totalMinutes < 15 * 60 + 30;
 }
 
@@ -658,7 +686,8 @@ export function createInitialQuotes(): Record<string, LiveQuote> {
 export function stepMarketQuotes(
   prevQuotes: Record<string, LiveQuote>,
   regime: MarketRegime,
-  now: Date = new Date()
+  now: Date = new Date(),
+  ignoreMarketHours = false
 ): Record<string, LiveQuote> {
   const meta = REGIME_META[regime];
   const nextQuotes: Record<string, LiveQuote> = {};
@@ -669,7 +698,7 @@ export function stepMarketQuotes(
     if (!prev) continue;
 
     // Do not move prices outside Indian market hours for this segment
-    if (!isIndianMarketOpen(inst.segment, now)) {
+    if (!isIndianMarketOpen(inst.segment, now, ignoreMarketHours)) {
       nextQuotes[inst.id] = prev;
       continue;
     }
