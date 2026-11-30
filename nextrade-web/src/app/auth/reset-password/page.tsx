@@ -22,7 +22,7 @@ export default function ResetPasswordPage() {
       const { data: { user }, error } = await supabase.auth.getUser();
       if (!active) return;
       if (error || !user) setMessage("This password reset link is invalid or expired. Request a new one.");
-      else { setReady(true); setMessage("Choose a new password for your NexTrade account."); }
+      else { setReady(true); setMessage("Choose a new password for your TradeGuru AI account."); }
     };
     const { data: listener } = supabase.auth.onAuthStateChange(event => {
       if (event === "PASSWORD_RECOVERY") void validateRecovery();
@@ -46,5 +46,5 @@ export default function ResetPasswordPage() {
     } finally { setBusy(false); }
   }
 
-  return <main className="auth-route"><section className="auth-modal"><div className="modal-brand">N<span>.</span></div><p className="section-kicker">NEXTRADE ACCOUNT</p><h1>{complete ? "Password updated" : "Reset your password"}</h1><p className="modal-copy" role="status">{message}</p>{ready && <form onSubmit={submit}><label>New password<input type="password" autoComplete="new-password" minLength={8} required value={password} onChange={event => setPassword(event.target.value)} /></label><label>Confirm new password<input type="password" autoComplete="new-password" minLength={8} required value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} /></label><button className="button button-dark submit-button" disabled={busy}>{busy ? "Updating…" : "Update password"}</button></form>}<Link className="button button-dark" href="/">{complete ? "Go to sign in" : "Back to NexTrade"}</Link></section></main>;
+  return <main className="auth-route"><section className="auth-modal"><div className="modal-brand">T<span>G</span></div><p className="section-kicker">TRADEGURU AI ACCOUNT</p><h1>{complete ? "Password updated" : "Reset your password"}</h1><p className="modal-copy" role="status">{message}</p>{ready && <form onSubmit={submit}><label>New password<input type="password" autoComplete="new-password" minLength={8} required value={password} onChange={event => setPassword(event.target.value)} /></label><label>Confirm new password<input type="password" autoComplete="new-password" minLength={8} required value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} /></label><button className="button button-dark submit-button" disabled={busy}>{busy ? "Updating…" : "Update password"}</button></form>}<Link className="button button-dark" href="/">{complete ? "Go to sign in" : "Back to TradeGuru AI"}</Link></section></main>;
 }

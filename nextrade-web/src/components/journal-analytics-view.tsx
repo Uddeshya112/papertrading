@@ -54,7 +54,7 @@ export function JournalAnalyticsView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `nextrade-journal-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `tradeguru-journal-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }

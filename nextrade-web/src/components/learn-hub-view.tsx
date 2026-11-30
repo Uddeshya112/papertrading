@@ -29,7 +29,7 @@ const FAQS = [
   },
   {
     q: "Can I paper trade NSE/BSE equities, F&O, MCX commodities, and currency?",
-    a: "Yes. NexTrade simulates all of these Indian segments—cash equities, Nifty/Bank Nifty futures & options (with Greeks and lot sizes), MCX Gold/Crude, and USD-INR futures.",
+    a: "Yes. TradeGuru AI simulates all of these Indian segments—cash equities, Nifty/Bank Nifty futures & options (with Greeks and lot sizes), MCX Gold/Crude, and USD-INR futures.",
   },
   {
     q: "Are there any tax implications for paper trading in India?",

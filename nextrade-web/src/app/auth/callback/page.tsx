@@ -18,7 +18,7 @@ export default function AuthCallbackPage() {
         if (!session?.user.email_confirmed_at) throw new Error("The link is invalid or expired. Request a new confirmation email and try again.");
         const { data, error: userError } = await supabase.auth.getUser();
         if (userError || !data.user?.email_confirmed_at) throw userError ?? new Error("Supabase did not confirm this email address.");
-        if (active) { setMessage("Your email is confirmed. Your NexTrade session is ready."); setComplete(true); }
+        if (active) { setMessage("Your email is confirmed. Your TradeGuru AI session is ready."); setComplete(true); }
       } catch (error) {
         if (active) setMessage(error instanceof Error ? error.message : "We could not verify this link. Request a new confirmation email.");
       }
@@ -26,5 +26,5 @@ export default function AuthCallbackPage() {
     return () => { active = false; };
   }, []);
 
-  return <main className="auth-route"><section className="auth-modal"><div className="modal-brand">N<span>.</span></div><p className="section-kicker">NEXTRADE ACCOUNT</p><h1>{complete ? "Email confirmed" : "Confirming your email"}</h1><p className="modal-copy" role="status">{message}</p><Link className="button button-dark" href="/">{complete ? "Open NexTrade" : "Back to NexTrade"}</Link></section></main>;
+  return <main className="auth-route"><section className="auth-modal"><div className="modal-brand">T<span>G</span></div><p className="section-kicker">TRADEGURU AI ACCOUNT</p><h1>{complete ? "Email confirmed" : "Confirming your email"}</h1><p className="modal-copy" role="status">{message}</p><Link className="button button-dark" href="/">{complete ? "Open TradeGuru AI" : "Back to TradeGuru AI"}</Link></section></main>;
 }

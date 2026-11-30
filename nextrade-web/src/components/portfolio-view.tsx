@@ -234,7 +234,38 @@ export function PortfolioView({
                     <td className="tabular-nums">{ord.filledQuantity || ord.quantity}</td>
                     <td className="tabular-nums">{formatINR(ord.filledPrice ?? ord.limitPrice ?? ord.triggerPrice ?? 0)}</td>
                     <td className="tabular-nums" title={`Total statutory charges (${formatINR(ord.charges ?? 0)}): includes Brokerage, STT/CTT, Exchange Txn, SEBI Fee, Stamp Duty & 18% GST`} style={{ textDecoration: "underline dotted", cursor: "help" }}>{formatINR(ord.charges ?? 0)}</td>
-                    <td><span className="quote-mode simulated">{ord.status}</span></td>
+                    <td>
+                      <span
+                        className="quote-mode"
+                        style={{
+                          background:
+                            ord.status === "FILLED"
+                              ? "#ecfdf5"
+                              : ord.status === "REJECTED"
+                                ? "#fff1f2"
+                                : "#f1f5f9",
+                          color:
+                            ord.status === "FILLED"
+                              ? "#047857"
+                              : ord.status === "REJECTED"
+                                ? "#be123c"
+                                : "#475569",
+                          borderColor:
+                            ord.status === "FILLED"
+                              ? "#a7f3d0"
+                              : ord.status === "REJECTED"
+                                ? "#fecdd3"
+                                : "#cbd5e1",
+                        }}
+                      >
+                        {ord.status}
+                      </span>
+                      {ord.rejectionReason && (
+                        <small style={{ display: "block", color: "#be123c", marginTop: 3, maxWidth: 240, whiteSpace: "normal" }}>
+                          {ord.rejectionReason}
+                        </small>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

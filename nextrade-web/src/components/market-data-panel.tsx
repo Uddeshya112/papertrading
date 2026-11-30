@@ -42,7 +42,7 @@ export function MarketDataPanel({ compact = false }: { compact?: boolean }) {
 
   return <section className={`surface-card api-market-card${compact ? " compact" : ""}`} aria-label="NexTrade backend market data">
     <div className="card-heading api-market-heading">
-      <div><span className="card-kicker">NEXTRADE API</span><h2>Paper market instruments</h2><p>Quotes from the configured backend only. No local sample prices are generated.</p></div>
+      <div><span className="card-kicker">TRADEGURU AI API</span><h2>Paper market instruments</h2><p>Quotes from the configured backend only. No local sample prices are generated.</p></div>
       <span className="source-tag">{snapshot ? "API connected" : "API status"}</span>
     </div>
     <div className="api-market-tools">

@@ -66,7 +66,13 @@ export function PsychologyChallengesView({ studentName, account, onAddPsychology
   }
 
   function printCertificate() {
-    const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>TradeGuru AI Certificate</title><style>body{font-family:Georgia,serif;background:#f4f7f4;padding:40px;text-align:center}.cert{max-width:760px;margin:0 auto;background:#fff;border:8px double #17613f;padding:48px;border-radius:12px}h1{color:#17613f;font-size:32px;margin:8px 0}h2{font-size:24px;color:#18231d;margin:18px 0}p{font-family:Arial,sans-serif;font-size:14px;color:#4f5e54;line-height:1.6}</style></head><body><div class="cert"><p style="letter-spacing:2px;font-weight:700;color:#17613f">TRADEGURU AI · EDUCATIONAL CERTIFICATE OF DISCIPLINE</p><h1>Certificate of Achievement</h1><p>This certifies that</p><h2>${studentName}</h2><p>has achieved <strong>Level ${challengeStats.level} (${challengeStats.totalXp} XP)</strong>, completed <strong>${account.completedCourseIds.length}/28 Academy Courses</strong>, and earned a <strong>Discipline Score of ${teacher.disciplineScore}/100</strong> in disciplined paper trading practice.</p><p style="margin-top:32px;font-size:11px;color:#7a887e">Issued ${new Date().toLocaleDateString("en-IN")} · 100% Free Educational Simulator</p></div></body></html>`;
+    const safeName = studentName
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+    const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>TradeGuru AI Certificate</title><style>body{font-family:Georgia,serif;background:#f4f7f4;padding:40px;text-align:center}.cert{max-width:760px;margin:0 auto;background:#fff;border:8px double #17613f;padding:48px;border-radius:12px}h1{color:#17613f;font-size:32px;margin:8px 0}h2{font-size:24px;color:#18231d;margin:18px 0}p{font-family:Arial,sans-serif;font-size:14px;color:#4f5e54;line-height:1.6}</style></head><body><div class="cert"><p style="letter-spacing:2px;font-weight:700;color:#17613f">TRADEGURU AI · EDUCATIONAL CERTIFICATE OF DISCIPLINE</p><h1>Certificate of Achievement</h1><p>This certifies that</p><h2>${safeName}</h2><p>has achieved <strong>Level ${challengeStats.level} (${challengeStats.totalXp} XP)</strong>, completed <strong>${account.completedCourseIds.length}/28 Academy Courses</strong>, and earned a <strong>Discipline Score of ${teacher.disciplineScore}/100</strong> in disciplined paper trading practice.</p><p style="margin-top:32px;font-size:11px;color:#7a887e">Issued ${new Date().toLocaleDateString("en-IN")} · 100% Free Educational Simulator</p></div></body></html>`;
     const win = window.open("", "_blank", "width=860,height=640");
     if (!win) return;
     win.document.write(html);
