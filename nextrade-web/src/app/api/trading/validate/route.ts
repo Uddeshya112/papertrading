@@ -87,8 +87,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "INVALID_LOTS: Lots must be an integer between 1 and 10,000." }, { status: 400 });
   }
 
+  const ignoreMarketHours = body.ignoreMarketHours === true;
   const instrument = getInstrumentById(instrumentId);
-  if (!isIndianMarketOpen(instrument.segment, new Date(now))) {
+  if (!isIndianMarketOpen(instrument.segment, new Date(now), ignoreMarketHours)) {
     return NextResponse.json(
       { ok: false, error: `MARKET_CLOSED: ${getMarketHoursLabel(instrument.segment)}.` },
       { status: 400 }
