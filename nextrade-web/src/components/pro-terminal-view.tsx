@@ -394,9 +394,9 @@ export function ProTerminalView({
         </div>
       </section>
 
-      <div className={`nt-terminal-grid ${watchlistOpen && !fullScreen && !splitLayout ? "tg-with-drawer" : "tg-two-col"}`}>
+      <div className={`nt-terminal-grid ${watchlistOpen && !splitLayout ? "tg-with-drawer" : "tg-two-col"}`}>
         {/* Collapsible Left Drawer: Market Watch (toggle via "/" or header button) */}
-        {watchlistOpen && !fullScreen && !splitLayout && (
+        {watchlistOpen && !splitLayout && (
           <aside className="surface-card nt-market-watch">
             <div className="card-heading">
               <div>
