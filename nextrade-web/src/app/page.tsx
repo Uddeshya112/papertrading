@@ -217,6 +217,7 @@ export default function Home() {
   const [quotes, setQuotes] = useState<Record<string, LiveQuote>>(() => createInitialQuotes());
   const [selectedInstrumentId, setSelectedInstrumentId] = useState<string>(PAPER_INSTRUMENTS[0].id);
   const [regime, setRegime] = useState<MarketRegime>("SIDEWAYS");
+  const regimeRef = useRef<MarketRegime>("SIDEWAYS");
   const [marketOpen, setMarketOpen] = useState<boolean | null>(null);
   const [simRunning, setSimRunning] = useState(true);
   const [teacherMode, setTeacherMode] = useState(true);
@@ -396,20 +397,27 @@ export default function Home() {
           const merged = { ...prev };
           for (const [id, q] of Object.entries(incoming)) {
             if (!merged[id]) continue;
-            merged[id] = {
-              ...merged[id],
-              last: q.last,
-              anchorPrice: q.last,
-              prevClose: q.prevClose,
-              change: q.change,
-              changePercent: q.changePercent,
-              high: Math.max(merged[id].high, q.last),
-              low: Math.min(merged[id].low, q.last),
-              bid: Number((q.last * 0.9998).toFixed(2)),
-              ask: Number((q.last * 1.0002).toFixed(2)),
-              history: [...merged[id].history.slice(-47), q.last],
-              updatedAt: q.asOf,
-            };
+            const isRealistic = regimeRef.current === "SIDEWAYS";
+            merged[id] = isRealistic
+              ? {
+                  ...merged[id],
+                  last: q.last,
+                  anchorPrice: q.last,
+                  prevClose: q.prevClose,
+                  change: q.change,
+                  changePercent: q.changePercent,
+                  high: Math.max(merged[id].high, q.last),
+                  low: Math.min(merged[id].low, q.last),
+                  bid: Number((q.last * 0.9998).toFixed(2)),
+                  ask: Number((q.last * 1.0002).toFixed(2)),
+                  history: [...merged[id].history.slice(-47), q.last],
+                  updatedAt: q.asOf,
+                }
+              : {
+                  ...merged[id],
+                  anchorPrice: q.last,
+                  prevClose: q.prevClose,
+                };
           }
           return merged;
         });
@@ -441,6 +449,10 @@ export default function Home() {
     window.addEventListener("online", onOnline);
     return () => window.removeEventListener("online", onOnline);
   }, []);
+
+  useEffect(() => {
+    regimeRef.current = regime;
+  }, [regime]);
 
   useEffect(() => {
     if (!simRunning) return;

@@ -91,21 +91,21 @@ export const REGIME_META: Record<
   },
   BULL: {
     label: "Trending Bull",
-    drift: 0.00006,
-    volMultiplier: 0.85,
-    description: "Gentle upward bias across indices and large caps.",
+    drift: 0.00045,
+    volMultiplier: 1.0,
+    description: "Steady upward momentum across indices and large caps.",
   },
   CORRECTION: {
     label: "Sharp Correction",
-    drift: -0.00008,
-    volMultiplier: 1.15,
+    drift: -0.00055,
+    volMultiplier: 1.35,
     description: "Broad sell-off testing stop-loss discipline and short-selling setups.",
   },
   VOLATILITY_SPIKE: {
     label: "RBI / Budget Volatility Spike",
-    drift: 0.00002,
-    volMultiplier: 1.65,
-    description: "Higher-volatility swings simulating macro announcements, slippage, and IV expansion.",
+    drift: 0.0,
+    volMultiplier: 2.25,
+    description: "Sharp two-way volatility swings simulating macro announcements, slippage, and IV expansion.",
   },
 };
 
@@ -711,19 +711,19 @@ export function stepMarketQuotes(
     const hasLiveAnchor = typeof prev.anchorPrice === "number" && prev.anchorPrice > 0;
     let rawNext: number;
 
-    if (hasLiveAnchor) {
-      // Keep simulated micro-ticks tightly anchored (±0.35%) to real delayed feed so prices never drift and snap back
+    if (hasLiveAnchor && regime === "SIDEWAYS") {
+      // Realistic / Sideways mode stays tightly anchored (±0.35%) to real delayed quotes
       const anchor = prev.anchorPrice!;
-      const microSigma = inst.volatility * Math.min(meta.volMultiplier, 1.2) * 0.15;
+      const microSigma = inst.volatility * 0.15;
       const pullToAnchor = ((anchor - prev.last) / anchor) * 0.25;
       const pctMove = pullToAnchor + z * microSigma;
       const minBound = anchor * 0.9965;
       const maxBound = anchor * 1.0035;
       rawNext = Math.min(maxBound, Math.max(minBound, prev.last * (1 + pctMove)));
     } else {
-      const sigma = inst.volatility * meta.volMultiplier * 0.35;
-      const reference = prev.prevClose > 0 ? prev.prevClose : inst.basePrice;
-      const meanReversion = ((reference - prev.last) / reference) * 0.04;
+      const sigma = inst.volatility * meta.volMultiplier * 0.55;
+      const reference = hasLiveAnchor ? prev.anchorPrice! : prev.prevClose > 0 ? prev.prevClose : inst.basePrice;
+      const meanReversion = ((reference - prev.last) / reference) * 0.015;
       let pctMove = meta.drift + meanReversion + z * sigma;
 
       if (inst.segment === "NSE_OPTIONS" && inst.greeks) {
@@ -731,7 +731,7 @@ export function stepMarketQuotes(
         pctMove += thetaImpact;
       }
 
-      const maxBand = regime === "VOLATILITY_SPIKE" ? 0.07 : 0.04;
+      const maxBand = regime === "VOLATILITY_SPIKE" ? 0.06 : 0.035;
       rawNext = Math.min(
         reference * (1 + maxBand),
         Math.max(reference * (1 - maxBand), prev.last * (1 + pctMove))
