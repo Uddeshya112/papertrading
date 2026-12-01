@@ -61,6 +61,7 @@ import {
   loadSessionQuotes,
   saveSessionQuotes,
   PAPER_INSTRUMENTS,
+  REGIME_META,
   stepMarketQuotes,
   type LiveQuote,
   type MarketRegime,
@@ -560,6 +561,45 @@ export default function Home() {
   const netEquity = account.availableCash + usedMargin + unrealizedPnl;
   const unreadNotifs = account.notifications.filter((n) => !n.read).length;
   const studentName = profile.fullName.trim() || (accountEmail ? accountEmail.split("@")[0] : "Student Trader");
+
+  function handleChangeRegime(nextRegime: MarketRegime) {
+    regimeRef.current = nextRegime;
+    setRegime(nextRegime);
+    setSimRunning(true);
+    const now = new Date();
+    setQuotes((prev) => {
+      if (nextRegime === "SIDEWAYS") {
+        const reanchored: Record<string, LiveQuote> = {};
+        for (const [id, q] of Object.entries(prev)) {
+          if (typeof q.anchorPrice === "number" && q.anchorPrice > 0) {
+            const last = q.anchorPrice;
+            const change = Number((last - q.prevClose).toFixed(4));
+            const changePercent = q.prevClose > 0 ? Number(((change / q.prevClose) * 100).toFixed(2)) : 0;
+            reanchored[id] = {
+              ...q,
+              last,
+              bid: Number((last * 0.9998).toFixed(2)),
+              ask: Number((last * 1.0002).toFixed(2)),
+              change,
+              changePercent,
+              history: [...q.history.slice(-47), last],
+              updatedAt: now.toISOString(),
+            };
+          } else {
+            reanchored[id] = q;
+          }
+        }
+        return reanchored;
+      }
+      // Run 3 immediate scenario steps so the regime shift is visibly reflected right away
+      let stepped = prev;
+      for (let i = 0; i < 3; i++) {
+        stepped = stepMarketQuotes(stepped, nextRegime, now, true);
+      }
+      return stepped;
+    });
+    setNotice(`Market Simulator: ${REGIME_META[nextRegime].label} — ${REGIME_META[nextRegime].description}`);
+  }
 
   // Handlers
   function handlePlaceOrder(input: PlaceOrderInput) {
@@ -1236,7 +1276,7 @@ export default function Home() {
               selectedId={selectedInstrumentId}
               onSelectInstrument={setSelectedInstrumentId}
               regime={regime}
-              onChangeRegime={setRegime}
+              onChangeRegime={handleChangeRegime}
               simRunning={simRunning}
               onToggleSim={() => setSimRunning((v) => !v)}
               onPlaceOrder={handlePlaceOrder}

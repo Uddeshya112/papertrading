@@ -377,6 +377,9 @@ export function ProTerminalView({
               </button>
             ))}
           </div>
+          <small className="nt-muted-sm" style={{ display: "block", marginTop: 4 }}>
+            Active regime: <strong>{REGIME_META[regime].label}</strong> — {REGIME_META[regime].description}
+          </small>
         </div>
         <div className="nt-regime-right">
           <button type="button" className="nt-pill" onClick={() => setSplitLayout((v) => !v)}>
